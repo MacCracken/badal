@@ -5,6 +5,46 @@
 
 use serde::{Deserialize, Serialize};
 
+/// fBm octaves, lacunarity and gain for the procedural fields.
+const FBM_OCTAVES: usize = 4;
+const FBM_LACUNARITY: f64 = 2.0;
+const FBM_GAIN: f64 = 0.5;
+
+/// `count` coordinate offsets in [0, 256) (one Perlin period) drawn from
+/// hisab's PCG32, so each seed (and each noise channel) samples an
+/// independent patch of the noise.
+fn noise_offsets<const N: usize>(seed: u64) -> [[f64; 2]; N] {
+    let mut rng = hisab::num::Pcg32::new(seed, 0x0062_6164_616c); // "badal"
+    std::array::from_fn(|_| {
+        [
+            rng.next_f64_range(0.0, 256.0),
+            rng.next_f64_range(0.0, 256.0),
+        ]
+    })
+}
+
+/// hisab Perlin fBm at noise coordinates (x, y) shifted by `offset`; roughly
+/// in [−1, 1].
+#[inline]
+fn fbm(x: f64, y: f64, offset: [f64; 2]) -> f64 {
+    hisab::calc::fbm_2d(
+        hisab::calc::perlin_2d,
+        x + offset[0],
+        y + offset[1],
+        FBM_OCTAVES,
+        FBM_LACUNARITY,
+        FBM_GAIN,
+    )
+}
+
+/// A `Vec` of `count` copies of `value`, or `None` if it cannot be allocated.
+fn try_filled<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(count).ok()?;
+    v.resize(count, value);
+    Some(v)
+}
+
 // ── Cloud field visualization ──────────────────────────────────────────────
 
 /// Cloud layer data for volumetric/billboard rendering.
@@ -31,16 +71,85 @@ pub struct CloudLayer {
 
 impl CloudField {
     /// Create a simple single-layer cloud field.
+    ///
+    /// Coverage is clamped to [0, 1]; the optical depth is 5 × coverage. A
+    /// negative thickness is treated as 0 (top = base).
     #[must_use]
     pub fn single_layer(base_m: f32, thickness_m: f32, coverage: f32, cloud_type: u8) -> Self {
+        let coverage = coverage.clamp(0.0, 1.0);
         Self {
             layers: vec![CloudLayer {
                 base_altitude_m: base_m,
-                top_altitude_m: base_m + thickness_m,
-                coverage: coverage.clamp(0.0, 1.0),
+                top_altitude_m: base_m + thickness_m.max(0.0),
+                coverage,
                 cloud_type,
                 optical_depth: coverage * 5.0,
             }],
+        }
+    }
+}
+
+/// Cloud cover fraction grid for 2D cloud-shadow / sky rendering.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CloudCoverageMap {
+    /// Cloud cover fraction [0, 1] per cell, row-major `coverage[y * nx + x]`.
+    pub coverage: Vec<f32>,
+    /// Grid dimensions (nx, ny).
+    pub dimensions: [usize; 2],
+    /// World-space origin `[x, z]` in metres (horizontal plane).
+    pub origin: [f32; 2],
+    /// Grid spacing in metres.
+    pub spacing: f32,
+}
+
+impl CloudCoverageMap {
+    /// Procedural cloud cover with a given mean fraction, from hisab's
+    /// Perlin fractional Brownian motion (4 octaves, lacunarity 2, gain 0.5).
+    ///
+    /// coverage = clamp(c̄ + 2 min(c̄, 1 − c̄) × fBm(x / L, y / L), 0, 1), with
+    /// c̄ = `mean_coverage` clamped to [0, 1] and L = `correlation_length_m`
+    /// (the size of a typical cloud patch). A clear (0) or overcast (1) mean
+    /// stays uniform; in between the field averages close to c̄. The same
+    /// `seed` always gives the same field. A non-positive or non-finite L
+    /// gives a uniform field. If `nx × ny` overflows or cannot be allocated,
+    /// the map is empty with dimensions `[0, 0]`.
+    #[must_use]
+    pub fn from_noise(
+        nx: usize,
+        ny: usize,
+        origin: [f32; 2],
+        spacing: f32,
+        mean_coverage: f32,
+        correlation_length_m: f32,
+        seed: u64,
+    ) -> Self {
+        let mean = mean_coverage.clamp(0.0, 1.0);
+        let Some(mut coverage) = nx.checked_mul(ny).and_then(|n| try_filled(n, mean)) else {
+            tracing::warn!("cloud coverage map {nx} × {ny} is too large; returning an empty map");
+            return Self {
+                coverage: Vec::new(),
+                dimensions: [0, 0],
+                origin,
+                spacing,
+            };
+        };
+        let amplitude = 2.0 * f64::from(mean.min(1.0 - mean));
+        if amplitude > 0.0 && correlation_length_m > 0.0 && correlation_length_m.is_finite() {
+            let [offset] = noise_offsets::<1>(seed);
+            let inv_l = 1.0 / f64::from(correlation_length_m);
+            for (i, c) in coverage.iter_mut().enumerate() {
+                let (ix, iy) = ((i % nx) as f64, (i / nx) as f64);
+                let x = (f64::from(origin[0]) + ix * f64::from(spacing)) * inv_l;
+                let y = (f64::from(origin[1]) + iy * f64::from(spacing)) * inv_l;
+                let value = f64::from(mean) + amplitude * fbm(x, y, offset);
+                *c = value.clamp(0.0, 1.0) as f32;
+            }
+        }
+        Self {
+            coverage,
+            dimensions: [nx, ny],
+            origin,
+            spacing,
         }
     }
 }
@@ -67,6 +176,9 @@ pub struct WindVectorField {
 
 impl WindVectorField {
     /// Create a uniform surface wind field (2D, nz=1).
+    ///
+    /// If `nx × ny` overflows or cannot be allocated, the field is empty with
+    /// dimensions `[0, 0, 0]`.
     #[must_use]
     pub fn uniform_surface(
         nx: usize,
@@ -76,17 +188,70 @@ impl WindVectorField {
         wind_u: f32,
         wind_v: f32,
     ) -> Self {
-        let count = nx * ny;
-        let vectors = vec![[wind_u, wind_v, 0.0]; count];
-        let speed = (wind_u * wind_u + wind_v * wind_v).sqrt();
+        let (vectors, dimensions) = match nx
+            .checked_mul(ny)
+            .and_then(|count| try_filled(count, [wind_u, wind_v, 0.0]))
+        {
+            Some(vectors) => (vectors, [nx, ny, 1]),
+            None => {
+                tracing::warn!("wind field {nx} × {ny} is too large; returning an empty field");
+                (Vec::new(), [0, 0, 0])
+            }
+        };
+        let speed = wind_u.hypot(wind_v);
         Self {
             vectors,
-            dimensions: [nx, ny, 1],
+            dimensions,
             origin,
             spacing_h: spacing,
             spacing_v: 0.0,
             max_speed: speed,
         }
+    }
+}
+
+impl WindVectorField {
+    /// Add procedural turbulence to the horizontal wind, from hisab's Perlin
+    /// fractional Brownian motion (4 octaves, lacunarity 2, gain 0.5).
+    ///
+    /// Each cell's (u, v) gets two independent fBm perturbations scaled by
+    /// `intensity` × its own horizontal speed, at noise coordinates
+    /// (x / L, y / L) with L = `correlation_length_m` (eddy size); each level
+    /// of a 3D field gets its own patch of noise. So a component moves by at
+    /// most `intensity` × speed, calm cells stay calm, and the same `seed`
+    /// always gives the same field. `max_speed` is updated. A non-positive or
+    /// non-finite intensity or length, or vectors that do not match
+    /// `dimensions`, leave the field unchanged.
+    pub fn add_turbulence(&mut self, intensity: f32, correlation_length_m: f32, seed: u64) {
+        let [nx, ny, nz] = self.dimensions;
+        let matches = nx
+            .checked_mul(ny)
+            .and_then(|n| n.checked_mul(nz))
+            .is_some_and(|n| n == self.vectors.len());
+        if !(intensity > 0.0 && intensity.is_finite())
+            || !(correlation_length_m > 0.0 && correlation_length_m.is_finite())
+            || !matches
+            || nx == 0
+        {
+            return;
+        }
+        let [off_u, off_v] = noise_offsets::<2>(seed);
+        let inv_l = 1.0 / f64::from(correlation_length_m);
+        let (ox, oy) = (f64::from(self.origin[0]), f64::from(self.origin[1]));
+        let h = f64::from(self.spacing_h);
+        let mut max_speed = 0.0_f32;
+        for (i, vec) in self.vectors.iter_mut().enumerate() {
+            let (ix, iy, iz) = (i % nx, (i / nx) % ny, i / (nx * ny));
+            // A separate noise patch per level: shift by a non-integer step
+            let level = iz as f64 * 37.31;
+            let x = (ox + ix as f64 * h) * inv_l + level;
+            let y = (oy + iy as f64 * h) * inv_l + level;
+            let scale = f64::from(intensity) * f64::from(vec[0]).hypot(f64::from(vec[1]));
+            vec[0] += (scale * fbm(x, y, off_u)) as f32;
+            vec[1] += (scale * fbm(x, y, off_v)) as f32;
+            max_speed = max_speed.max((vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt());
+        }
+        self.max_speed = max_speed;
     }
 }
 
@@ -112,6 +277,9 @@ pub struct PrecipitationMap {
 
 impl PrecipitationMap {
     /// Create a uniform precipitation field.
+    ///
+    /// A negative or NaN rate is stored as 0. If `nx × ny` overflows or
+    /// cannot be allocated, the map is empty with dimensions `[0, 0]`.
     #[must_use]
     pub fn uniform(
         nx: usize,
@@ -121,10 +289,22 @@ impl PrecipitationMap {
         rate_mm_hr: f32,
         precip_type: u8,
     ) -> Self {
-        let count = nx * ny;
+        let rate_mm_hr = rate_mm_hr.max(0.0);
+        let (rates, dimensions) = match nx
+            .checked_mul(ny)
+            .and_then(|count| try_filled(count, rate_mm_hr))
+        {
+            Some(rates) => (rates, [nx, ny]),
+            None => {
+                tracing::warn!(
+                    "precipitation map {nx} × {ny} is too large; returning an empty map"
+                );
+                (Vec::new(), [0, 0])
+            }
+        };
         Self {
-            rates: vec![rate_mm_hr; count],
-            dimensions: [nx, ny],
+            rates,
+            dimensions,
             origin,
             spacing,
             precip_type,
@@ -156,11 +336,27 @@ impl AtmosphericSection {
     ///
     /// `nx`: horizontal samples, `n_alt`: altitude samples.
     /// `max_altitude_m`: top of the section.
+    ///
+    /// If `nx × n_alt` overflows or cannot be allocated, the section is empty
+    /// with dimensions `[0, 0]`.
     #[must_use]
     pub fn isa_section(x_range: [f32; 2], nx: usize, max_altitude_m: f32, n_alt: usize) -> Self {
-        let count = nx * n_alt;
-        let mut temperature = Vec::with_capacity(count);
-        let mut pressure = Vec::with_capacity(count);
+        let mut temperature = Vec::new();
+        let mut pressure = Vec::new();
+        let fits = nx.checked_mul(n_alt).is_some_and(|count| {
+            temperature.try_reserve_exact(count).is_ok()
+                && pressure.try_reserve_exact(count).is_ok()
+        });
+        if !fits {
+            tracing::warn!("ISA section {nx} × {n_alt} is too large; returning an empty section");
+            return Self {
+                temperature: Vec::new(),
+                pressure: Vec::new(),
+                dimensions: [0, 0],
+                horizontal_range: x_range,
+                altitude_range: [0.0, max_altitude_m],
+            };
+        }
 
         let alt_step = if n_alt > 1 {
             max_altitude_m / (n_alt - 1) as f32
@@ -245,6 +441,132 @@ mod tests {
     fn atmospheric_section_single_level() {
         let section = AtmosphericSection::isa_section([0.0, 1000.0], 3, 0.0, 1);
         assert_eq!(section.temperature.len(), 3);
+    }
+
+    #[test]
+    fn cloud_field_negative_thickness() {
+        let field = CloudField::single_layer(1000.0, -200.0, 0.5, 0);
+        assert_eq!(
+            field.layers[0].top_altitude_m,
+            field.layers[0].base_altitude_m
+        );
+    }
+
+    #[test]
+    fn cloud_field_optical_depth_uses_clamped_coverage() {
+        let field = CloudField::single_layer(1000.0, 200.0, 1.5, 0);
+        assert!((field.layers[0].optical_depth - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn oversized_containers_are_empty_not_panics() {
+        let wind = WindVectorField::uniform_surface(usize::MAX, 2, [0.0; 3], 1.0, 1.0, 0.0);
+        assert!(wind.vectors.is_empty());
+        assert_eq!(wind.dimensions, [0, 0, 0]);
+        let precip = PrecipitationMap::uniform(usize::MAX, 2, [0.0; 2], 1.0, 1.0, 0);
+        assert!(precip.rates.is_empty());
+        assert_eq!(precip.dimensions, [0, 0]);
+        let section = AtmosphericSection::isa_section([0.0, 1.0], usize::MAX, 1000.0, 2);
+        assert!(section.temperature.is_empty());
+        assert_eq!(section.dimensions, [0, 0]);
+    }
+
+    #[test]
+    fn precipitation_map_negative_rate_is_zero() {
+        let map = PrecipitationMap::uniform(2, 2, [0.0; 2], 1.0, -3.0, 0);
+        assert!(map.rates.iter().all(|&r| r == 0.0));
+        assert_eq!(map.max_rate, 0.0);
+    }
+
+    #[test]
+    fn coverage_noise_is_deterministic_bounded_and_centred() {
+        let a = CloudCoverageMap::from_noise(64, 64, [0.0; 2], 500.0, 0.5, 4_000.0, 7);
+        let b = CloudCoverageMap::from_noise(64, 64, [0.0; 2], 500.0, 0.5, 4_000.0, 7);
+        let c = CloudCoverageMap::from_noise(64, 64, [0.0; 2], 500.0, 0.5, 4_000.0, 8);
+        assert_eq!(a, b, "same seed, same field");
+        assert_ne!(a.coverage, c.coverage, "different seed, different field");
+        assert_eq!(a.coverage.len(), 64 * 64);
+        assert!(a.coverage.iter().all(|c| (0.0..=1.0).contains(c)));
+        let mean = a.coverage.iter().map(|&c| f64::from(c)).sum::<f64>() / 4096.0;
+        assert!((mean - 0.5).abs() < 0.1, "mean {mean}");
+        let spread = a
+            .coverage
+            .iter()
+            .fold(0.0_f32, |m, &c| m.max((c - 0.5).abs()));
+        assert!(spread > 0.1, "field should vary, max deviation {spread}");
+    }
+
+    #[test]
+    fn coverage_noise_is_spatially_correlated() {
+        // Neighbouring cells (1/8 of a patch apart) differ far less than
+        // cells several patches apart
+        let m = CloudCoverageMap::from_noise(128, 1, [0.0; 2], 500.0, 0.5, 4_000.0, 3);
+        let near: f32 = m
+            .coverage
+            .windows(2)
+            .map(|w| (w[0] - w[1]).abs())
+            .sum::<f32>()
+            / 127.0;
+        let far: f32 = (0..96)
+            .map(|i| (m.coverage[i] - m.coverage[i + 32]).abs())
+            .sum::<f32>()
+            / 96.0;
+        assert!(near * 2.0 < far, "near {near}, far {far}");
+    }
+
+    #[test]
+    fn coverage_noise_clear_and_overcast_stay_uniform() {
+        let clear = CloudCoverageMap::from_noise(16, 16, [0.0; 2], 500.0, 0.0, 4_000.0, 1);
+        assert!(clear.coverage.iter().all(|&c| c == 0.0));
+        let overcast = CloudCoverageMap::from_noise(16, 16, [0.0; 2], 500.0, 1.0, 4_000.0, 1);
+        assert!(overcast.coverage.iter().all(|&c| c == 1.0));
+        let flat = CloudCoverageMap::from_noise(4, 4, [0.0; 2], 500.0, 0.4, 0.0, 1);
+        assert!(flat.coverage.iter().all(|&c| c == 0.4));
+        let huge = CloudCoverageMap::from_noise(usize::MAX, 2, [0.0; 2], 1.0, 0.5, 1.0, 1);
+        assert!(huge.coverage.is_empty() && huge.dimensions == [0, 0]);
+    }
+
+    #[test]
+    fn turbulence_perturbs_within_intensity() {
+        let mut field = WindVectorField::uniform_surface(32, 32, [0.0; 3], 250.0, 10.0, 0.0);
+        let base = field.clone();
+        field.add_turbulence(0.2, 2_000.0, 42);
+        let mut again = base.clone();
+        again.add_turbulence(0.2, 2_000.0, 42);
+        assert_eq!(field, again, "deterministic per seed");
+        let mut moved = 0;
+        for (v, b) in field.vectors.iter().zip(&base.vectors) {
+            assert!((v[0] - b[0]).abs() <= 2.0 + 1e-4 && (v[1] - b[1]).abs() <= 2.0 + 1e-4);
+            if (v[0] - b[0]).abs() > 1e-3 {
+                moved += 1;
+            }
+        }
+        assert!(moved > 900, "most cells perturbed, got {moved}");
+        let max = field
+            .vectors
+            .iter()
+            .map(|v| v[0].hypot(v[1]))
+            .fold(0.0_f32, f32::max);
+        assert!((field.max_speed - max).abs() < 1e-5);
+        // Mean wind is roughly preserved
+        let mean_u = field.vectors.iter().map(|v| v[0]).sum::<f32>() / 1024.0;
+        assert!((mean_u - 10.0).abs() < 1.0, "mean u {mean_u}");
+    }
+
+    #[test]
+    fn turbulence_no_op_cases() {
+        let base = WindVectorField::uniform_surface(8, 8, [0.0; 3], 250.0, 5.0, 5.0);
+        for (i, l) in [(0.0, 1_000.0), (0.3, 0.0), (f32::NAN, 1_000.0)] {
+            let mut f = base.clone();
+            f.add_turbulence(i, l, 1);
+            assert_eq!(f, base);
+        }
+        let mut calm = WindVectorField::uniform_surface(8, 8, [0.0; 3], 250.0, 0.0, 0.0);
+        calm.add_turbulence(0.5, 1_000.0, 1);
+        assert!(
+            calm.vectors.iter().all(|v| v[0] == 0.0 && v[1] == 0.0),
+            "calm stays calm"
+        );
     }
 
     #[test]

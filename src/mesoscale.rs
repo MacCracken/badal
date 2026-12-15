@@ -1,6 +1,7 @@
 //! Mesoscale wind and temperature phenomena: sea/land breeze, mountain/valley
 //! winds, and urban heat island effect.
 
+use crate::atmosphere::G;
 use std::f64::consts::PI;
 
 /// Estimate sea/land breeze speed (m/s) from land-sea temperature contrast.
@@ -22,7 +23,7 @@ pub fn sea_land_breeze(land_temp_k: f64, sea_temp_k: f64, boundary_layer_depth_m
         return 0.0;
     }
     let dt = land_temp_k - sea_temp_k;
-    let magnitude = (9.81 * boundary_layer_depth_m * dt.abs() / t_mean).sqrt();
+    let magnitude = (G * boundary_layer_depth_m * dt.abs() / t_mean).sqrt();
     if dt >= 0.0 { magnitude } else { -magnitude }
 }
 
@@ -65,7 +66,7 @@ pub fn katabatic_wind(
         return 0.0;
     }
     let dz = slope_length_m * slope_angle_rad.sin().abs();
-    (2.0 * 9.81 * dz * temp_deficit_k / env_temp_k).sqrt()
+    (2.0 * G * dz * temp_deficit_k / env_temp_k).sqrt()
 }
 
 /// Anabatic (upslope) wind speed (m/s) from slope heating.
@@ -106,10 +107,14 @@ pub fn valley_wind_phase(solar_hour: f64) -> f64 {
 
 /// Urban heat island intensity (°C) from urban-rural characteristics.
 ///
-/// ΔT_UHI ≈ f × (population / 10000)^0.27
+/// ΔT_UHI ≈ (population / 10000)^0.27 × wind factor × cloud factor
 ///
-/// Empirical Oke (1973) relationship. Modified by wind speed (ventilation)
-/// and cloud cover (reduces radiative cooling differential).
+/// A heuristic built on the population exponent of Oke (1973), whose own
+/// fit for clear nights (his eq. 3) is ΔT = P^0.27 / (4.04 ū^0.56); this
+/// function is not that equation and is smaller for large cities (≈ 3 °C
+/// versus ≈ 10 °C for a million people at 1 m/s). Wind factor
+/// 1 / (1 + 0.3 (V − 0.5)) above 0.5 m/s (1 when calmer); cloud factor
+/// 1 − 0.6 × cloud fraction.
 ///
 /// - `population`: city population (used as proxy for urban extent)
 /// - `wind_speed_ms`: ambient wind speed (m/s) — higher wind disperses heat
@@ -122,12 +127,9 @@ pub fn urban_heat_island(population: f64, wind_speed_ms: f64, cloud_fraction: f6
     // Oke (1973) base relationship
     let base_dt = (population / 10000.0).powf(0.27);
 
-    // Wind ventilation factor: strong wind reduces UHI
-    let wind_factor = if wind_speed_ms > 0.5 {
-        1.0 / (1.0 + 0.3 * wind_speed_ms)
-    } else {
-        1.0
-    };
+    // Wind ventilation factor: strong wind reduces UHI. Calm below 0.5 m/s,
+    // continuous at the threshold (it used to drop 13% there).
+    let wind_factor = 1.0 / (1.0 + 0.3 * (wind_speed_ms - 0.5).max(0.0));
 
     // Cloud reduction: overcast skies reduce radiative cooling differential
     let cf = cloud_fraction.clamp(0.0, 1.0);
@@ -296,6 +298,13 @@ mod tests {
             windy < calm,
             "wind should reduce UHI: calm={calm}, windy={windy}"
         );
+    }
+
+    #[test]
+    fn uhi_wind_factor_is_continuous() {
+        let below = urban_heat_island(500_000.0, 0.5, 0.0);
+        let above = urban_heat_island(500_000.0, 0.5 + 1e-9, 0.0);
+        assert!((below - above).abs() < 1e-8, "{below} vs {above}");
     }
 
     #[test]

@@ -1,5 +1,19 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Supported |
+|---------|-----------|
+| 1.1.x   | Yes       |
+| < 1.1   | No        |
+
+## Scope
+
+Badal is a computation library with no network access, no file I/O, and no unsafe code.
+Relevant issues are panics, unbounded allocations or hangs reachable from public APIs or
+deserialized inputs (for example an `AtmosphericState` or soorat grid built from untrusted
+data), and silently wrong results.
+
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in badal, please report it

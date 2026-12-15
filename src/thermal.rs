@@ -15,9 +15,12 @@ pub const LATENT_HEAT_VAPORIZATION: f64 = 2_450_000.0;
 /// Specific heat of air at constant pressure (J/(kg·K)).
 pub const CP_AIR: f64 = 1005.0;
 
-/// Psychrometric constant (Pa/K) at standard pressure.
+/// Psychrometric constant (Pa/K) at 100 kPa.
 ///
-/// γ = cₚ × P / (ε × Lᵥ) where ε = 0.622.
+/// γ = cₚ × P / (ε × Lᵥ) where ε = 0.622; FAO-56 eq. 8 gives
+/// γ = 0.665 × 10⁻³ × P (kPa/°C, P in kPa), i.e. 66.5 Pa/K at 100 kPa and
+/// 67.4 Pa/K at 101.325 kPa. [`penman_monteith_et0`] uses the state's own
+/// pressure.
 pub const PSYCHROMETRIC_GAMMA: f64 = 66.5;
 
 /// Surface energy balance result.
@@ -43,6 +46,10 @@ pub struct SurfaceEnergyBalance {
 /// - `ground_fraction`: fraction of R_net conducted into soil (typically 0.05–0.15)
 /// - `bowen_ratio`: ratio of sensible to latent heat flux (H/LE).
 ///   Dry conditions: 2–5. Moist/vegetated: 0.1–0.5. Over water: ~0.1.
+///   Negative values down to about −0.5 occur with warm-air advection over
+///   wet surfaces (oasis effect: H < 0, LE > available energy) and are
+///   honoured. At β ≤ −1 the partition H + LE = Rₙ − G has no finite
+///   solution, so such values (and NaN) are treated as 0.
 #[must_use]
 pub fn surface_energy_balance(
     net_radiation: f64,
@@ -55,7 +62,8 @@ pub fn surface_energy_balance(
 
     // R_net - G = H + LE, and H = β × LE
     // So: available = LE × (1 + β), LE = available / (1 + β)
-    let denom = 1.0 + bowen_ratio.max(0.0);
+    let beta = if bowen_ratio > -1.0 { bowen_ratio } else { 0.0 };
+    let denom = 1.0 + beta;
     let latent_heat_flux = available / denom;
     let sensible_heat_flux = available - latent_heat_flux;
     let residual = net_radiation - ground_heat_flux - sensible_heat_flux - latent_heat_flux;
@@ -76,10 +84,15 @@ pub fn surface_energy_balance(
 /// ET₀ = (0.408 × Δ × (Rₙ - G) + γ × (900 / (T + 273)) × u₂ × (eₛ - eₐ))
 ///       / (Δ + γ × (1 + 0.34 × u₂))
 ///
-/// - `state`: atmospheric state (temperature, humidity)
+/// γ = 0.665 × 10⁻³ × P (FAO-56 eq. 8) from the state's pressure, so the
+/// result depends on site elevation; eₛ and Δ come from the Bolton saturation
+/// vapor pressure used throughout badal.
+///
+/// - `state`: atmospheric state (temperature, humidity, pressure)
 /// - `net_radiation_mj`: net radiation (MJ/m²/day)
 /// - `ground_heat_flux_mj`: soil heat flux (MJ/m²/day), often ~0 for daily
 /// - `wind_speed_2m`: wind speed at 2m height (m/s)
+#[must_use]
 pub fn penman_monteith_et0(
     state: &AtmosphericState,
     net_radiation_mj: f64,
@@ -93,10 +106,12 @@ pub fn penman_monteith_et0(
     let es = moisture::saturation_vapor_pressure(t) / 1000.0;
     // Actual vapor pressure from RH
     let ea = es * rh / 100.0;
-    // Slope of saturation vapor pressure curve (kPa/°C)
-    let delta = 4098.0 * es / ((t + 237.3) * (t + 237.3));
-    // Psychrometric constant (kPa/°C)
-    let gamma = 0.0665; // ~66.5 Pa/K = 0.0665 kPa/°C
+    // Slope of the (Bolton) saturation vapor pressure curve (kPa/°C):
+    // d/dT [e₀ exp(aT/(T+b))] = eₛ × a·b / (T + b)²
+    let tb = t + moisture::MAGNUS_B;
+    let delta = es * moisture::MAGNUS_A * moisture::MAGNUS_B / (tb * tb);
+    // Psychrometric constant (kPa/°C), FAO-56 eq. 8
+    let gamma = 0.665e-3 * state.pressure_pa() / 1000.0;
 
     let u2 = wind_speed_2m.max(0.0);
     let rn_g = net_radiation_mj - ground_heat_flux_mj;
@@ -181,6 +196,9 @@ pub fn latent_heat_flux(
     let vapor_deficit = (es_surf - ea).max(0.0);
 
     let ce = 0.003; // bulk transfer coefficient for moisture
+    if state.pressure_pa() <= 0.0 {
+        return 0.0; // no air, no flux
+    }
     let rho = state.density();
     // Convert vapor pressure deficit to specific humidity deficit: Δq ≈ 0.622 × Δe / P
     let dq = 0.622 * vapor_deficit / state.pressure_pa();
@@ -196,12 +214,29 @@ pub fn latent_heat_flux(
 /// - `deep_temp_k`: temperature at depth (K)
 /// - `depth_m`: depth to deep temperature measurement (m)
 /// - `material`: soil thermal material from ushma
+///
+/// # Errors
+///
+/// [`crate::error::BadalError::InvalidTemperature`] for a non-finite
+/// temperature, [`crate::error::BadalError::InvalidParameter`] for a depth that
+/// is not positive and finite (a negative depth used to flip the flux), and
+/// [`crate::error::BadalError::ComputationError`] if ushma rejects the inputs.
 pub fn ground_heat_flux(
     surface_temp_k: f64,
     deep_temp_k: f64,
     depth_m: f64,
     material: &ushma::material::ThermalMaterial,
 ) -> Result<f64> {
+    if !(surface_temp_k.is_finite() && deep_temp_k.is_finite()) {
+        return Err(crate::error::BadalError::InvalidTemperature(format!(
+            "ground heat flux needs finite temperatures, got {surface_temp_k} K and {deep_temp_k} K"
+        )));
+    }
+    if !(depth_m > 0.0 && depth_m.is_finite()) {
+        return Err(crate::error::BadalError::InvalidParameter(format!(
+            "depth {depth_m} m must be positive and finite"
+        )));
+    }
     let q = ushma::transfer::conduction(
         material.conductivity,
         1.0, // per unit area
@@ -230,9 +265,8 @@ pub fn radiative_cooling(surface_temp_k: f64, sky_temp_k: f64, emissivity: f64) 
 
 /// Thermal diffusivity of air (m²/s) at given conditions.
 ///
-/// α = k / (ρ × cₚ)
-///
-/// Uses ushma's thermal diffusivity function with atmospheric density.
+/// α = k / (ρ × cₚ), with k = 0.026 W/(m·K) (air at ~20 °C) and
+/// cₚ = [`CP_AIR`].
 #[must_use]
 #[inline]
 pub fn air_thermal_diffusivity(density: f64) -> f64 {
@@ -245,10 +279,13 @@ pub fn air_thermal_diffusivity(density: f64) -> f64 {
 
 /// Convective heat transfer coefficient (W/(m²·K)) for atmospheric boundary layer.
 ///
-/// Uses ushma's Nusselt correlations with atmospheric wind speed.
+/// Jürges' empirical wind formula h = 5.7 + 3.8 V (flat surfaces, V ≲ 5 m/s).
+/// Calm air (V ≤ 0) or a non-positive length returns a natural-convection
+/// value of 5 W/(m²·K).
 ///
 /// - `wind_speed_ms`: wind speed (m/s)
-/// - `length_scale_m`: characteristic length (m), e.g., building height or fetch
+/// - `length_scale_m`: characteristic length (m), e.g., building height or
+///   fetch; only checked for positivity (Jürges' formula has no length scale)
 #[must_use]
 pub fn atmospheric_htc(wind_speed_ms: f64, length_scale_m: f64) -> f64 {
     if wind_speed_ms <= 0.0 || length_scale_m <= 0.0 {
@@ -301,6 +338,42 @@ mod tests {
         assert!(seb.latent_heat_flux > seb.sensible_heat_flux);
     }
 
+    #[test]
+    fn energy_balance_negative_bowen_ratio() {
+        // Oasis: β = −0.5, 450 W/m² available → LE = 900, H = −450
+        let seb = surface_energy_balance(500.0, 0.1, -0.5);
+        assert!((seb.latent_heat_flux - 900.0).abs() < 1e-9);
+        assert!((seb.sensible_heat_flux + 450.0).abs() < 1e-9);
+        assert!(seb.residual.abs() < 1e-9);
+        // β ≤ −1 has no partition: treated as 0
+        let degenerate = surface_energy_balance(500.0, 0.1, -1.0);
+        assert!((degenerate.latent_heat_flux - 450.0).abs() < 1e-9);
+        assert!(degenerate.latent_heat_flux.is_finite());
+    }
+
+    #[test]
+    fn latent_heat_flux_vacuum_is_zero() {
+        let state = AtmosphericState::new(288.15, 0.0, 50.0, 0.0).unwrap();
+        assert_eq!(latent_heat_flux(&state, 293.15, 3.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn ground_heat_flux_rejects_bad_inputs() {
+        let soil = ushma::material::CONCRETE;
+        assert!(ground_heat_flux(300.0, 285.0, -0.5, &soil).is_err());
+        assert!(ground_heat_flux(300.0, 285.0, 0.0, &soil).is_err());
+        assert!(ground_heat_flux(f64::NAN, 285.0, 0.5, &soil).is_err());
+        assert!(ground_heat_flux(300.0, f64::INFINITY, 0.5, &soil).is_err());
+    }
+
+    #[test]
+    fn ground_heat_flux_fourier_value() {
+        // q = k ΔT / d
+        let soil = ushma::material::CONCRETE;
+        let q = ground_heat_flux(300.0, 285.0, 0.5, &soil).unwrap();
+        assert!((q - soil.conductivity * 15.0 / 0.5).abs() < 1e-9, "got {q}");
+    }
+
     // -- evapotranspiration --
 
     #[test]
@@ -312,6 +385,46 @@ mod tests {
             et0 > 2.0 && et0 < 12.0,
             "ET0 should be ~3-8 mm/day, got {et0}"
         );
+    }
+
+    #[test]
+    fn penman_monteith_uses_state_pressure() {
+        // FAO-56 example 2: at 1800 m, P = 81.8 kPa → γ = 0.054 kPa/°C.
+        let t = 25.0;
+        let high = AtmosphericState::new(298.15, 81_800.0, 50.0, 1_800.0).unwrap();
+        let low = AtmosphericState::new(298.15, 101_325.0, 50.0, 0.0).unwrap();
+        let (rn, u2) = (15.0, 2.0);
+        // Reference evaluation of FAO-56 eq. 6 with γ from the pressure.
+        let reference = |p_kpa: f64| {
+            let es = moisture::saturation_vapor_pressure(t) / 1000.0;
+            let ea = es * 0.5;
+            let tb = t + moisture::MAGNUS_B;
+            let delta = es * moisture::MAGNUS_A * moisture::MAGNUS_B / (tb * tb);
+            let gamma = 0.665e-3 * p_kpa;
+            (0.408 * delta * rn + gamma * (900.0 / (t + 273.0)) * u2 * (es - ea))
+                / (delta + gamma * (1.0 + 0.34 * u2))
+        };
+        let et_high = penman_monteith_et0(&high, rn, 0.0, u2);
+        let et_low = penman_monteith_et0(&low, rn, 0.0, u2);
+        assert!((et_high - reference(81.8)).abs() < 1e-12, "got {et_high}");
+        assert!((et_low - reference(101.325)).abs() < 1e-12, "got {et_low}");
+        assert!(et_high != et_low, "ET0 must depend on site pressure");
+    }
+
+    #[test]
+    fn svp_slope_matches_fao_tetens_form() {
+        // Δ from the Bolton curve vs FAO-56 eq. 13 (Tetens): within 1% at 5–35 °C
+        for t in [5.0, 15.0, 25.0, 35.0] {
+            let es = moisture::saturation_vapor_pressure(t) / 1000.0;
+            let tb = t + moisture::MAGNUS_B;
+            let bolton = es * moisture::MAGNUS_A * moisture::MAGNUS_B / (tb * tb);
+            let tetens =
+                4098.0 * (0.6108 * (17.27 * t / (t + 237.3)).exp()) / ((t + 237.3) * (t + 237.3));
+            assert!(
+                (bolton / tetens - 1.0).abs() < 1e-2,
+                "T={t}: {bolton} vs {tetens}"
+            );
+        }
     }
 
     #[test]

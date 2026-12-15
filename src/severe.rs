@@ -34,38 +34,53 @@ impl fmt::Display for ThreatLevel {
     }
 }
 
+/// 20 knots in m/s (Evans & Doswell's DCP shear normalization).
+const KT20_MS: f64 = 20.0 * 0.514_444;
+/// 16 knots in m/s (Evans & Doswell's DCP mean-wind normalization).
+const KT16_MS: f64 = 16.0 * 0.514_444;
+
 /// Supercell Composite Parameter (SCP).
 ///
-/// SCP = (CAPE / 1000) × (shear / 40) × (SRH / 50)
+/// SCP = (CAPE / 1000) × (SRH / 50) × shear term
 ///
-/// Normalization follows Thompson et al. (2003) / SPC conventions.
-/// SCP > 1 favors supercell development. SCP > 4 favors significant supercells.
+/// SPC definition (Thompson et al. 2004): the shear term is EBWD / 20 m/s
+/// for 10–20 m/s, 0 below 10 m/s and 1 above 20 m/s. (Before 1.1.1 badal
+/// divided the bulk shear by 40 with no floor or cap — Thompson 2003's /40
+/// applies to BRN shear in m²/s² — so SCP was half the SPC value at
+/// 20 m/s.) SCP > 1 favors supercell development; SCP > 4 favors
+/// significant supercells. This is the classic form; SPC's current
+/// mesoanalysis version also multiplies by a muCIN term, −40 / muCIN
+/// (1 when muCIN > −40 J/kg).
 ///
-/// - `cape`: Convective Available Potential Energy (J/kg)
-/// - `shear_0_6km`: 0–6 km bulk wind shear magnitude (m/s)
-/// - `storm_relative_helicity`: 0–3 km SRH (m²/s²)
+/// - `cape`: most-unstable CAPE (J/kg)
+/// - `shear_0_6km`: effective (or 0–6 km) bulk wind difference (m/s)
+/// - `storm_relative_helicity`: effective (or 0–3 km) SRH (m²/s²)
 #[must_use]
 #[inline]
 pub fn supercell_composite(cape: f64, shear_0_6km: f64, storm_relative_helicity: f64) -> f64 {
-    if cape <= 0.0 || shear_0_6km <= 0.0 || storm_relative_helicity <= 0.0 {
+    if cape <= 0.0 || shear_0_6km < 10.0 || storm_relative_helicity <= 0.0 {
         return 0.0;
     }
-    (cape / 1000.0) * (shear_0_6km / 40.0) * (storm_relative_helicity / 50.0)
+    let shear_term = (shear_0_6km / 20.0).min(1.0);
+    (cape / 1000.0) * (storm_relative_helicity / 50.0) * shear_term
 }
 
-/// Significant Tornado Parameter (STP).
+/// Significant Tornado Parameter (STP), SPC fixed-layer form.
 ///
-/// STP = (CAPE / 1500) × (BWD / 12) × (SRH / 150) × ((2000 - LCL) / 1000)
+/// STP = (CAPE / 1500) × ((2000 − LCL) / 1000) × (SRH / 150) × (BWD / 20)
 ///
-/// Normalization follows Thompson et al. (2012) / SPC conventions.
-/// BWD is bulk wind difference (effective-layer shear, m/s), normalized by 12 m/s.
-/// Includes LCL height as a low-level moisture proxy. Lower LCL = more favorable.
-/// STP > 1 favors significant (EF2+) tornadoes.
+/// Thompson et al. (2003, 2012) / SPC: the LCL term is 1 below 1000 m and 0
+/// above 2000 m; the BWD term is 0 below 12.5 m/s and capped at 1.5 above
+/// 30 m/s. (Before 1.1.1 badal divided BWD by 12 and let the LCL term reach
+/// 2, which doubled STP in a typical tornado environment.) STP > 1 favors
+/// significant (EF2+) tornadoes. This is the Thompson et al. (2003) form;
+/// SPC's current fixed-layer page also multiplies by (200 + sbCIN) / 150
+/// (1 when sbCIN > −50 J/kg, 0 below −200).
 ///
-/// - `cape`: CAPE (J/kg)
-/// - `bulk_wind_diff`: effective bulk wind difference (m/s)
-/// - `storm_relative_helicity`: 0–3 km SRH (m²/s²)
-/// - `lcl_height_m`: Lifting Condensation Level height (m)
+/// - `cape`: surface-based CAPE (J/kg)
+/// - `bulk_wind_diff`: 0–6 km bulk wind difference (m/s)
+/// - `storm_relative_helicity`: 0–1 km SRH (m²/s²)
+/// - `lcl_height_m`: surface-based Lifting Condensation Level height (m)
 #[must_use]
 pub fn significant_tornado(
     cape: f64,
@@ -73,33 +88,57 @@ pub fn significant_tornado(
     storm_relative_helicity: f64,
     lcl_height_m: f64,
 ) -> f64 {
-    if cape <= 0.0 || bulk_wind_diff <= 0.0 || storm_relative_helicity <= 0.0 {
+    if cape <= 0.0 || bulk_wind_diff < 12.5 || storm_relative_helicity <= 0.0 {
         return 0.0;
     }
-    let lcl_term = ((2000.0 - lcl_height_m) / 1000.0).clamp(0.0, 2.0);
-    (cape / 1500.0) * (bulk_wind_diff / 12.0) * (storm_relative_helicity / 150.0) * lcl_term
+    let lcl_term = ((2000.0 - lcl_height_m) / 1000.0).clamp(0.0, 1.0);
+    let shear_term = (bulk_wind_diff / 20.0).min(1.5);
+    (cape / 1500.0) * lcl_term * (storm_relative_helicity / 150.0) * shear_term
 }
 
-/// Derecho Composite Parameter (DCP), simplified 3-term version.
+/// Derecho Composite Parameter (DCP) from a single CAPE.
 ///
-/// DCP = (CAPE / 980) × (0-6km shear / 18) × (0-6km mean wind / 16)
+/// DCP = (CAPE / 2000) × (shear / 20 kt) × (mean wind / 16 kt)
 ///
-/// The full Evans & Doswell (2001) DCP separates DCAPE and MUCAPE into
-/// distinct terms; this simplified version uses a single CAPE value.
-/// Derechos require moderate instability, moderate shear, and strong mean
-/// flow to sustain a long-lived bow echo complex.
+/// Evans & Doswell (2001) with the DCAPE term, DCAPE / 980 J/kg, taken as 1;
+/// use [`derecho_composite_full`] when DCAPE is known. The wind
+/// normalizations are 20 kt = 10.29 m/s and 16 kt = 8.23 m/s. (Before 1.1.1
+/// badal divided the m/s winds by 18 and 16 and CAPE by 980, and its values
+/// were about a third of Evans & Doswell's for the same environment.)
 /// DCP > 2 favors derecho development.
 ///
-/// - `cape`: CAPE (J/kg)
+/// - `cape`: most-unstable CAPE (J/kg)
 /// - `shear_0_6km`: 0–6 km bulk wind shear (m/s)
 /// - `mean_wind_0_6km`: 0–6 km mean wind speed (m/s)
 #[must_use]
 #[inline]
 pub fn derecho_composite(cape: f64, shear_0_6km: f64, mean_wind_0_6km: f64) -> f64 {
-    if cape <= 0.0 || shear_0_6km <= 0.0 || mean_wind_0_6km <= 0.0 {
+    derecho_composite_full(980.0, cape, shear_0_6km, mean_wind_0_6km)
+}
+
+/// Derecho Composite Parameter (DCP), full Evans & Doswell (2001) form.
+///
+/// DCP = (DCAPE / 980) × (MUCAPE / 2000) × (shear / 20 kt) × (mean wind / 16 kt)
+///
+/// with DCAPE and MUCAPE in J/kg and the 0–6 km shear and mean wind in m/s
+/// (normalized by 10.29 and 8.23 m/s). DCP > 2 favors derecho development.
+///
+/// - `dcape`: downdraft CAPE (J/kg)
+/// - `mucape`: most-unstable CAPE (J/kg)
+/// - `shear_0_6km`: 0–6 km bulk wind shear (m/s)
+/// - `mean_wind_0_6km`: 0–6 km mean wind speed (m/s)
+#[must_use]
+#[inline]
+pub fn derecho_composite_full(
+    dcape: f64,
+    mucape: f64,
+    shear_0_6km: f64,
+    mean_wind_0_6km: f64,
+) -> f64 {
+    if dcape <= 0.0 || mucape <= 0.0 || shear_0_6km <= 0.0 || mean_wind_0_6km <= 0.0 {
         return 0.0;
     }
-    (cape / 980.0) * (shear_0_6km / 18.0) * (mean_wind_0_6km / 16.0)
+    (dcape / 980.0) * (mucape / 2000.0) * (shear_0_6km / KT20_MS) * (mean_wind_0_6km / KT16_MS)
 }
 
 /// Bulk Richardson Number (BRN).
@@ -111,7 +150,8 @@ pub fn derecho_composite(cape: f64, shear_0_6km: f64, mean_wind_0_6km: f64) -> f
 /// BRN > 45: too little shear (ordinary multicells).
 ///
 /// - `cape`: CAPE (J/kg)
-/// - `bulk_shear`: bulk wind shear (m/s)
+/// - `bulk_shear`: BRN shear (m/s) — the magnitude of the difference between
+///   the 0–6 km density-weighted mean wind and the 0–500 m mean wind
 #[must_use]
 #[inline]
 pub fn bulk_richardson_number(cape: f64, bulk_shear: f64) -> f64 {
@@ -255,6 +295,39 @@ mod tests {
     fn dcp_weak_wind() {
         let dcp = derecho_composite(2000.0, 25.0, 5.0);
         assert!(dcp < 2.0, "weak mean wind should reduce DCP");
+    }
+
+    #[test]
+    fn scp_spc_shear_term() {
+        // Shear term: 0 below 10 m/s, EBWD/20 for 10–20, 1 above 20
+        assert_eq!(supercell_composite(2000.0, 9.9, 200.0), 0.0);
+        assert!((supercell_composite(2000.0, 15.0, 200.0) - 6.0).abs() < 1e-12);
+        // CAPE 2000, 20 m/s, SRH 200 → 8.0 (badal 1.1.0 gave 4.0)
+        assert!((supercell_composite(2000.0, 20.0, 200.0) - 8.0).abs() < 1e-12);
+        assert!((supercell_composite(2000.0, 40.0, 200.0) - 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn stp_spc_reference_values() {
+        // CAPE 1500, BWD 20, SRH 150, LCL 500 → 1.0 (badal 1.1.0 gave 2.5)
+        assert!((significant_tornado(1500.0, 20.0, 150.0, 500.0) - 1.0).abs() < 1e-12);
+        // BWD term: 0 below 12.5 m/s, capped at 1.5 above 30 m/s
+        assert_eq!(significant_tornado(1500.0, 12.4, 150.0, 500.0), 0.0);
+        assert!((significant_tornado(1500.0, 40.0, 150.0, 500.0) - 1.5).abs() < 1e-12);
+        // LCL term: 1 below 1000 m, linear to 0 at 2000 m
+        assert!((significant_tornado(1500.0, 20.0, 150.0, 1500.0) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn dcp_evans_doswell_units() {
+        // At the normalizations (DCAPE 980, MUCAPE 2000, 20 kt, 16 kt) DCP = 1
+        let dcp = derecho_composite_full(980.0, 2000.0, 20.0 * 0.514_444, 16.0 * 0.514_444);
+        assert!((dcp - 1.0).abs() < 1e-12, "got {dcp}");
+        // Single-CAPE form = full form with DCAPE 980
+        let a = derecho_composite(3000.0, 20.0, 15.0);
+        let b = derecho_composite_full(980.0, 3000.0, 20.0, 15.0);
+        assert!((a - b).abs() < 1e-15);
+        assert_eq!(derecho_composite_full(0.0, 2000.0, 20.0, 15.0), 0.0);
     }
 
     #[test]

@@ -16,7 +16,8 @@ pub enum PrecipitationType {
     Rain,
     /// Frozen precipitation (ice crystals).
     Snow,
-    /// Ice pellets — freezes before reaching surface.
+    /// Ice pellets, or partly melted snow (rain–snow mix): precipitation
+    /// that has partially melted in a shallow warm layer.
     Sleet,
     /// Liquid drops that freeze on contact with sub-zero surfaces.
     FreezingRain,
@@ -46,9 +47,9 @@ pub enum Intensity {
     None,
     /// Trace to light (< 2.5 mm/hr).
     Light,
-    /// Moderate (2.5–7.5 mm/hr).
+    /// Moderate (2.5–10 mm/hr).
     Moderate,
-    /// Heavy (7.5–50 mm/hr).
+    /// Heavy (10–50 mm/hr).
     Heavy,
     /// Violent (> 50 mm/hr).
     Violent,
@@ -68,18 +69,21 @@ impl fmt::Display for Intensity {
 
 /// Classify precipitation intensity from rain rate (mm/hr).
 ///
-/// Thresholds follow WMO guidelines:
+/// Thresholds follow WMO-No. 8 (CIMO Guide), Part I ch. 14 annex, for rain:
 /// - Light: < 2.5 mm/hr
-/// - Moderate: 2.5–7.5 mm/hr
-/// - Heavy: 7.5–50 mm/hr
-/// - Violent: > 50 mm/hr
+/// - Moderate: 2.5–10 mm/hr
+/// - Heavy: 10–50 mm/hr
+/// - Violent: ≥ 50 mm/hr
+///
+/// (Before 1.1.1 heavy began at 7.5 mm/hr, the AMS glossary's US threshold.)
+/// NaN classifies as [`Intensity::None`].
 #[must_use]
 #[inline]
 pub fn classify_intensity(rate_mm_hr: f64) -> Intensity {
     match rate_mm_hr {
-        r if r <= 0.0 => Intensity::None,
+        r if r.is_nan() || r <= 0.0 => Intensity::None,
         r if r < 2.5 => Intensity::Light,
-        r if r < 7.5 => Intensity::Moderate,
+        r if r < 10.0 => Intensity::Moderate,
         r if r < 50.0 => Intensity::Heavy,
         _ => Intensity::Violent,
     }
@@ -115,16 +119,22 @@ pub fn rain_rate(cloud_type: CloudType, cape_j_kg: f64) -> f64 {
     }
 }
 
-/// Determine precipitation type from surface conditions.
+/// Determine precipitation type from the temperature profile below cloud.
 ///
 /// Uses wet bulb temperature as the primary discriminator (more reliable than
-/// dry bulb for phase determination):
+/// dry bulb for phase determination). `wet_bulb_c` is the **warmest wet-bulb
+/// temperature between cloud base and the ground**: the surface wet bulb for an
+/// ordinary profile (temperature falling with height), or the wet bulb of the
+/// warm layer aloft when there is an inversion. Only with such a warm nose can
+/// `wet_bulb_c` exceed the surface temperature, which is what freezing rain
+/// needs; a surface wet bulb never exceeds the surface temperature.
 ///
 /// - **Hail**: CAPE > 2000 J/kg with Cumulonimbus (strong updrafts sustain ice aloft;
 ///   hail regularly reaches the surface even in warm conditions)
-/// - **Snow**: wet bulb ≤ 0°C
-/// - **Sleet**: wet bulb 0–1.5°C (partial melting/refreezing)
-/// - **Freezing rain**: surface temp ≤ 0°C but wet bulb > 1.5°C (liquid freezes on contact)
+/// - **Snow**: warmest wet bulb ≤ 0°C (no melting layer)
+/// - **Sleet**: warmest wet bulb 0–1.5°C (partial melting, refreezing)
+/// - **Freezing rain**: warm layer above 1.5°C melts the snow, surface ≤ 0°C
+///   (liquid freezes on contact)
 /// - **Drizzle**: rate < 0.5 mm/hr
 /// - **Rain**: everything else
 ///
@@ -380,6 +390,8 @@ mod tests {
     fn intensity_none() {
         assert_eq!(classify_intensity(0.0), Intensity::None);
         assert_eq!(classify_intensity(-1.0), Intensity::None);
+        // NaN used to fall through to Violent
+        assert_eq!(classify_intensity(f64::NAN), Intensity::None);
     }
 
     #[test]
@@ -392,6 +404,14 @@ mod tests {
     fn intensity_moderate() {
         assert_eq!(classify_intensity(2.5), Intensity::Moderate);
         assert_eq!(classify_intensity(5.0), Intensity::Moderate);
+    }
+
+    #[test]
+    fn intensity_wmo_moderate_heavy_boundary() {
+        // WMO: 8 mm/hr is moderate (it was heavy under the 7.5 cut-off)
+        assert_eq!(classify_intensity(8.0), Intensity::Moderate);
+        assert_eq!(classify_intensity(9.99), Intensity::Moderate);
+        assert_eq!(classify_intensity(10.0), Intensity::Heavy);
     }
 
     #[test]

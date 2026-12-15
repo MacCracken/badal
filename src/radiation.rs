@@ -222,6 +222,96 @@ pub fn equilibrium_temperature(solar_irradiance: f64, albedo: f64) -> f64 {
     (absorbed / (4.0 * STEFAN_BOLTZMANN)).powf(0.25)
 }
 
+/// FAO-56 solar constant G_sc = 0.0820 MJ m⁻² min⁻¹ (1366.7 W/m²).
+const FAO_SOLAR_CONSTANT_MJ_MIN: f64 = 0.0820;
+
+/// FAO-56 daily solar geometry: (inverse relative Earth-Sun distance d_r,
+/// declination δ, sunset hour angle ω_s), eqs. 23–25. ω_s is 0 in polar
+/// night and π under the midnight sun.
+#[inline]
+fn fao_solar_geometry(latitude_rad: f64, day_of_year: u16) -> (f64, f64, f64) {
+    let j = 2.0 * PI * f64::from(day_of_year) / 365.0;
+    let dr = 1.0 + 0.033 * j.cos();
+    let declination = 0.409 * (j - 1.39).sin();
+    let omega_s = (-(latitude_rad.tan() * declination.tan()))
+        .clamp(-1.0, 1.0)
+        .acos();
+    (dr, declination, omega_s)
+}
+
+/// Daily extraterrestrial radiation R_a (MJ m⁻² day⁻¹) — FAO-56 eq. 21:
+///
+/// R_a = (24·60/π) G_sc d_r [ω_s sin φ sin δ + cos φ cos δ sin ω_s]
+///
+/// with G_sc = 0.0820 MJ m⁻² min⁻¹ and FAO's d_r, δ, ω_s (0 in polar night).
+/// FAO-56 example 8: 20°S on 3 September (day 246) → 32.2 MJ m⁻² day⁻¹. The
+/// input to Penman-Monteith's clear-sky radiation R_so = 0.75 R_a.
+#[must_use]
+pub fn extraterrestrial_radiation_daily(latitude_rad: f64, day_of_year: u16) -> f64 {
+    let (dr, decl, omega_s) = fao_solar_geometry(latitude_rad, day_of_year);
+    (24.0 * 60.0 / PI)
+        * FAO_SOLAR_CONSTANT_MJ_MIN
+        * dr
+        * (omega_s * latitude_rad.sin() * decl.sin()
+            + latitude_rad.cos() * decl.cos() * omega_s.sin())
+}
+
+/// Relative optical air mass at a solar zenith angle (Kasten & Young 1989):
+/// m = 1 / (cos z + 0.50572 (96.07995° − z)^−1.6364). Finite at the horizon
+/// (≈ 38); 1 overhead.
+#[must_use]
+#[inline]
+pub fn air_mass(zenith_rad: f64) -> f64 {
+    let z_deg = zenith_rad.to_degrees().clamp(0.0, 90.0);
+    1.0 / (zenith_rad.cos().max(0.0) + 0.50572 * (96.07995 - z_deg).powf(-1.6364))
+}
+
+/// Daily clear-sky solar radiation on a horizontal surface (MJ m⁻² day⁻¹),
+/// with the transmittance applied per air mass.
+///
+/// Q = ∫ G_sc d_r τ^m(z) cos z dt from sunrise to sunset, where `τ` is the
+/// transmittance of one air mass and m is [`air_mass`]. Low sun passes
+/// through more air, so Q < τ R_a; there is no closed form, so it is
+/// integrated over the hour angle with hisab's 5-point Gauss-Legendre
+/// quadrature on 24 panels. Solar geometry and constant follow
+/// [`extraterrestrial_radiation_daily`], so τ = 1 returns R_a (to 1e-12).
+///
+/// - `latitude_rad`: latitude (radians)
+/// - `day_of_year`: 1–365
+/// - `transmissivity`: clear-sky transmittance per air mass, clamped to [0, 1]
+///   (≈ 0.7–0.8 for clean air)
+#[must_use]
+pub fn clear_sky_insolation_daily(latitude_rad: f64, day_of_year: u16, transmissivity: f64) -> f64 {
+    let (dr, decl, omega_s) = fao_solar_geometry(latitude_rad, day_of_year);
+    if omega_s <= 0.0 {
+        return 0.0;
+    }
+    let tau = transmissivity.clamp(0.0, 1.0);
+    let (sin_sin, cos_cos) = (
+        latitude_rad.sin() * decl.sin(),
+        latitude_rad.cos() * decl.cos(),
+    );
+    // MJ m⁻² per radian of hour angle at normal incidence: G_sc d_r × (24·60 / 2π)
+    let scale = FAO_SOLAR_CONSTANT_MJ_MIN * dr * 24.0 * 60.0 / (2.0 * PI);
+    let irradiance = |h: f64| {
+        let cos_z = (sin_sin + cos_cos * h.cos()).clamp(-1.0, 1.0);
+        if cos_z <= 0.0 {
+            return 0.0;
+        }
+        tau.powf(air_mass(cos_z.acos())) * cos_z
+    };
+    const PANELS: usize = 24;
+    let width = omega_s / PANELS as f64;
+    // Symmetric about solar noon: integrate [0, ω_s] and double.
+    let half: f64 = (0..PANELS)
+        .map(|i| {
+            let a = i as f64 * width;
+            hisab::calc::integral_gauss_legendre_5(irradiance, a, a + width)
+        })
+        .sum();
+    2.0 * scale * half
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,6 +564,68 @@ mod tests {
     fn equilibrium_temperature_full_albedo() {
         let t_eq = equilibrium_temperature(SOLAR_CONSTANT, 1.0);
         assert_eq!(t_eq, 0.0, "full albedo → no absorbed energy → 0 K");
+    }
+
+    // -- daily insolation --
+
+    #[test]
+    fn extraterrestrial_radiation_fao_example_8() {
+        // FAO-56 example 8: 20°S, 3 September (J = 246) → R_a = 32.2 MJ/m²/day
+        let ra = extraterrestrial_radiation_daily((-20.0_f64).to_radians(), 246);
+        assert!((ra - 32.2).abs() < 0.05, "got {ra}");
+    }
+
+    #[test]
+    fn extraterrestrial_radiation_polar() {
+        // Polar night is 0; midnight sun is positive
+        assert_eq!(
+            extraterrestrial_radiation_daily(80.0_f64.to_radians(), 355),
+            0.0
+        );
+        assert!(extraterrestrial_radiation_daily(80.0_f64.to_radians(), 172) > 40.0);
+    }
+
+    #[test]
+    fn clear_sky_insolation_unit_transmittance_is_ra() {
+        for (lat, day) in [
+            (-20.0, 246),
+            (0.0, 80),
+            (45.0, 172),
+            (45.0, 355),
+            (75.0, 172),
+        ] {
+            let phi = f64::to_radians(lat);
+            let q = clear_sky_insolation_daily(phi, day, 1.0);
+            let ra = extraterrestrial_radiation_daily(phi, day);
+            assert!(
+                (q / ra - 1.0).abs() < 1e-12,
+                "{lat}° day {day}: {q} vs {ra}"
+            );
+        }
+    }
+
+    #[test]
+    fn clear_sky_insolation_air_mass_attenuation() {
+        let phi = 45.0_f64.to_radians();
+        let ra = extraterrestrial_radiation_daily(phi, 172);
+        let q = clear_sky_insolation_daily(phi, 172, 0.75);
+        // Every hour passes at least one air mass: Q < τ R_a, and above the
+        // FAO-56 sea-level clear-sky estimate R_so = 0.75 R_a times τ
+        assert!(q < 0.75 * ra && q > 0.75 * 0.75 * ra, "{q} vs R_a {ra}");
+        assert!(clear_sky_insolation_daily(phi, 172, 0.8) > q);
+        assert_eq!(clear_sky_insolation_daily(phi, 172, 0.0), 0.0);
+        assert_eq!(
+            clear_sky_insolation_daily(80.0_f64.to_radians(), 355, 0.75),
+            0.0
+        );
+    }
+
+    #[test]
+    fn air_mass_reference_values() {
+        // Kasten & Young: 1.0 overhead, 2.0 at 60°, ≈ 38 at the horizon
+        assert!((air_mass(0.0) - 1.0).abs() < 1e-3);
+        assert!((air_mass(60.0_f64.to_radians()) - 2.0).abs() < 0.01);
+        assert!((air_mass(90.0_f64.to_radians()) - 37.9).abs() < 0.2);
     }
 
     // -- day length / sunrise-sunset --

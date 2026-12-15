@@ -8,18 +8,19 @@ Complete meteorology library: ISA atmosphere, pressure systems, moisture/humidit
 
 | Feature | Default | Description |
 |---------|---------|-------------|
-| `atmosphere` | always | ISA model, AtmosphericState, virtual/potential temp, pressure/density altitude |
-| `pressure` | always | Barometric formula, PGF, geostrophic wind, sea level correction |
-| `moisture` | always | Saturation VP (Bolton), dew point, humidity, heat index (NWS), wet bulb |
-| `cloud` | always | 10 CloudType variants, cloud base, LCL |
-| `wind` | always | Coriolis, wind chill, Beaufort, thermal wind, direction, log profile |
-| `stability` | always | CAPE, CIN, lapse rates, lifted/K/TT indices, Brunt-Väisälä |
+| `atmosphere` | always | 7-layer ISA / US76 to 84.852 km, AtmosphericState, virtual/potential temp, exact pressure/density altitude |
+| `pressure` | always | Barometric formula, PGF, geostrophic wind, MSLP reduction, QNH (ICAO) |
+| `moisture` | always | Saturation VP (Bolton), dew point, humidity, heat index (NWS), wet bulb (Stull; psychrometric) |
+| `cloud` | always | 10 CloudType variants, cloud base, LCL (rule of thumb and exact) |
+| `wind` | always | Coriolis, wind chill, Beaufort (WMO), thermal wind, direction, log profile |
+| `stability` | always | Parcel ascent (pseudo-adiabat), sounding CAPE/CIN, lapse rates, lifted/K/TT indices, Brunt-Väisälä |
 | `precipitation` | always | Rain rate, 7 precip types, WMO intensity, snow SLR, freezing level |
-| `radiation` | always | Solar geometry, irradiance, longwave, net radiation, DTR, day length |
+| `radiation` | always | Solar geometry, irradiance, FAO-56 R_a, daily clear-sky insolation, longwave, net radiation, DTR, day length |
 | `mesoscale` | always | Sea/land breeze, katabatic/anabatic, valley wind, UHI, canyon |
-| `severe` | always | SCP, STP, DCP, BRN, EHI, ThreatLevel |
-| `fluids` | opt-in | Pravash coupling: atmospheric grid, Coriolis/PGF forcing, flood modeling |
-| `thermo` | opt-in | Ushma coupling: surface energy balance, ET₀, heat fluxes |
+| `severe` | always | SCP, STP (SPC), DCP (Evans & Doswell), BRN, EHI, ThreatLevel |
+| `fluids` | opt-in | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), flood modeling |
+| `thermo` | opt-in | Ushma coupling: surface energy balance, FAO-56 ET₀, heat fluxes |
+| `soorat-compat` | opt-in | Render-ready cloud, wind, precipitation and ISA cross-section grids; seeded cloud-cover and turbulence fields |
 | `logging` | opt-in | Structured tracing via `BADAL_LOG` env var |
 
 ## Quick Start
@@ -45,9 +46,11 @@ let b = wind::beaufort_scale(15.0); // 7 (High wind)
 
 ```sh
 cargo build
-cargo test --all-features   # 266 tests
-make bench                  # 27 criterion benchmarks
+cargo test --all-features   # 390 tests (382 unit + 7 integration + 1 doc)
+make bench                  # 50 criterion benchmarks (+4 behind `fluids` / `thermo` / `soorat-compat`)
 ```
+
+MSRV: Rust 1.100 (edition 2024).
 
 ## Consumers
 

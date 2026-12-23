@@ -1,0 +1,57 @@
+# check.cyr — what the suites assert numbers with.
+
+include "lib/assert.cyr"
+
+# The library's results by pointer, a buffer for text, and the last error.
+var out: f64 = 0.0;
+var text_room: i64[4];
+var err_room: i64[5];
+var text: *BadalBuf = 0;
+var err: *BadalError = 0;
+
+# Asserts that `got` is within `tol` of `want`.
+fn near(got: f64, want: f64, tol: f64, what: cstring): i64 { return assert(f64_abs(got - want) < tol, what); }
+
+# ... that it is `want`, -0 being 0.
+fn same(got: f64, want: f64, what: cstring): i64 { return assert(got == want, what); }
+
+# ... that it is above `low` and below `high`.
+fn inside(got: f64, low: f64, high: f64, what: cstring): i64 { return assert(got > low && got < high, what); }
+
+# ... that a is less than b.
+fn less(a: f64, b: f64, what: cstring): i64 { return assert(a < b, what); }
+
+# ... that it is a NaN.
+fn is_nan(got: f64, what: cstring): i64 { return assert(got != got, what); }
+
+# An angle in degrees as radians.
+fn rad(degrees: f64): f64 { return degrees * 0.017453292519943295; }
+
+# Asserts that `text` holds `want`, and empties it.
+fn reads(want: cstring, what: cstring): i64 {
+    var n = strlen(want);
+    assert(text.len == n && memeq(text.ptr, want, n) == 1, what);
+    text.len = 0;
+    return 0;
+}
+
+# Starts a suite.
+fn begin(): i64 {
+    alloc_init();
+    fl_poison_enable();
+    text = &text_room;
+    err = &err_room;
+    badal_buf_init(text, 0);
+    badal_error_init(err, 0);
+    return 0;
+}
+
+# Ends it: the exit status, with no block left behind.
+fn finish(live): i64 {
+    badal_buf_drop(text);
+    badal_error_drop(err);
+    assert_eq(fl_live_count(), live, "every block is given back");
+    var status = assert_summary();
+    if (status > 255) { return 255; }
+    return status;
+}

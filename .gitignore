@@ -3,3 +3,15 @@ Cargo.lock
 *.swp
 .DS_Store
 coverage/
+
+# Cyrius port
+/rust-old/target/
+/rust-old/**/__pycache__/
+/build/
+# the frozen tree's lock file stays tracked: its build is the parity oracle
+!/rust-old/Cargo.lock
+# so does that of the program that asks it for the conflicts' values
+!/scripts/oracle/crate/Cargo.lock
+/scripts/oracle/crate/target/
+# what a bundle check leaves when it is interrupted
+/dist/.dlverify-*/

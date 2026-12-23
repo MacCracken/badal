@@ -1,0 +1,247 @@
+# adiabat.cyr — the pseudo-adiabat: how the temperature of saturated air changes as it is lifted and what condenses
+# falls out.
+#
+# With x = ln P, r = ε e_s(T)/(P - e_s(T)) and q = e_s(T)/P, the slope is
+#
+#     dT/dx = (R T + L r)/(cp + L² r/(Rv T²)) = T² ((R/cp) T (1 - q) + (L ε/cp) q)/((1 - q) T² + (L² ε/(cp Rv)) q)
+#
+# and the second form has no pole. It is solved by its Taylor series. All the series of the right-hand side follow from
+# that of T, term by term, by the rules for a product, a quotient and an exponential (Moore, 1966), so the coefficients
+# are exact but for the arithmetic, and the step is what makes the last of them a 2^-120 part of T. What is left out is
+# then below 2^-115 of the temperature however long the way.
+#
+# UPSTREAM(L2): hisab's num_rk4_steps and ode_dopri45 work in f64s, a dozen digits from what ADR 002 asks.
+#
+# There is no such air at or below its own saturation vapour pressure: q reaches 1, the mixing ratio has no value, and a
+# path that comes to that is refused. On the way, ln q changes by (a b/(T - T_pole)² dT/dx - 1) dx, which at q = 1 is 0
+# at one temperature, _BADAL_TD_BOILING_TURN: above it a rising parcel can only enter that state and below it only
+# leave. So a path that is clear at its ends and at that temperature is clear all along.
+
+# The degree of the series, and how many f64s it has.
+const _BADAL_DEGREE = 40;
+const _BADAL_SERIES = 123;
+
+# How many series a way may take. From the ground to the top of the troposphere takes about ten.
+const _BADAL_STEPS = 1000;
+
+# What the last term may be of the temperature: 2^-120.
+const _BADAL_SERIES_TAIL = 0.000000000000000000000000000000000000752316384526264005;
+
+# r = Σ a_j b_(k-j) for j from `first` to k, over the triple-doubles at a and b.
+fn _badal_series_dot(r: *BadalTd, a, b, first, k): i64 {
+    var h: f64 = 0.0;
+    var m: f64 = 0.0;
+    var l: f64 = 0.0;
+    var p = a + 24 * first;
+    var q = b + 24 * (k - first);
+    while (q >= b) {
+        var x, y, z = _gcr_td_mul(load64(p), load64(p + 8), load64(p + 16), load64(q), load64(q + 8), load64(q + 16));
+        var s, t, u = _gcr_td_add(h, m, l, x, y, z);
+        h = s;
+        m = t;
+        l = u;
+        p = p + 24;
+        q = q - 24;
+    }
+    return _badal_td_keep(r, h, m, l, h);
+}
+
+# r = ln q = ln(e_s(T)/P), where y is ln(e_s(0 °C)/P). Returns 0 where there is no vapour to speak of: at the pole of
+# Bolton's formula, and wherever q is below e^-620.
+fn _badal_vapour_share(r: *BadalTd, t: *BadalTd, y: *BadalTd): i64 {
+    var over: BadalTd;
+    _badal_td_sub(&over, t, &_BADAL_TD_MAGNUS_ZERO_K);
+    if (over.h <= 0.0) { return 0; }
+    _badal_td_div(r, &_BADAL_TD_MAGNUS_AB, &over);
+    _badal_td_sub(r, &_BADAL_TD_MAGNUS_A, r);
+    _badal_td_add(r, r, y);
+    return r.h > -620.0;
+}
+
+# c = the series of the dry adiabat T e^(κ s) in s.
+fn _badal_dry_series(c, t: *BadalTd): i64 {
+    _badal_td_copy(c, t);
+    var k = 1;
+    while (k <= _BADAL_DEGREE) {
+        _badal_td_mul(c + 24 * k, c + 24 * (k - 1), &_BADAL_TD_KAPPA);
+        _badal_td_div_d(c + 24 * k, c + 24 * k, f64_from(k));
+        k = k + 1;
+    }
+    return 1;
+}
+
+# c = the series of the pseudo-adiabat in s = ln P - ln P_here, from the temperature t (K) and y = ln(e_s(0
+# °C)/P_here). Returns 1, or 0 where the air is at or below its saturation vapour pressure.
+fn _badal_moist_series(c, t: *BadalTd, y: *BadalTd): i64 {
+    var share: BadalTd;
+    if (_badal_vapour_share(&share, t, y) == 0) { return _badal_dry_series(c, t); }
+    if (share.h >= 0.0) { return 0; }
+    var inverse: f64[123];                               # v = 1/(T - T_pole)
+    var slope: f64[123];                                 # k times the k-th term of ln q
+    var q: f64[123];
+    var square: f64[123];                                # T²
+    var held: f64[123];                                  # T² (1 - q)
+    var bottom: f64[123];                                # the slope's denominator
+    var rate: f64[123];                                  # the slope
+    var one: BadalTd;
+    var w: BadalTd;
+    var u: BadalTd;
+    _badal_td_copy(c, t);
+    _badal_td_set(&one, 1.0);
+    _badal_td_sub(&w, t, &_BADAL_TD_MAGNUS_ZERO_K);
+    _badal_td_div(&inverse, &one, &w);
+    _badal_td_exp(&q, &share);
+    _badal_td_set(&slope, 0.0);
+    var k = 0;
+    while (k < _BADAL_DEGREE) {
+        var at = 24 * k;
+        if (k > 0) {
+            _badal_series_dot(&w, c, &inverse, 1, k);
+            _badal_td_mul(&w, &w, &inverse);
+            _badal_td_neg(&inverse + at, &w);
+            _badal_td_mul(&w, &w, &_BADAL_TD_MAGNUS_AB);
+            if (k == 1) { _badal_td_add_d(&w, &w, -1.0); }
+            _badal_td_mul_d(&slope + at, &w, f64_from(k));
+            _badal_series_dot(&w, &slope, &q, 1, k);
+            _badal_td_div_d(&q + at, &w, f64_from(k));
+        }
+        _badal_series_dot(&square + at, c, c, 0, k);
+        _badal_series_dot(&u, &square, &q, 0, k);        # T² q
+        _badal_td_sub(&held + at, &square + at, &u);
+        _badal_td_mul(&w, &q + at, &_BADAL_TD_PSEUDO_BOTTOM);
+        _badal_td_add(&bottom + at, &held + at, &w);
+        _badal_td_mul(&u, &u, &_BADAL_TD_PSEUDO_TOP);
+        _badal_series_dot(&w, c, &held, 0, k);
+        _badal_td_mul(&w, &w, &_BADAL_TD_KAPPA);
+        _badal_td_add(&w, &w, &u);
+        if (k > 0) {
+            _badal_series_dot(&u, &bottom, &rate, 1, k);
+            _badal_td_sub(&w, &w, &u);
+        }
+        _badal_td_div(&rate + at, &w, &bottom);
+        _badal_td_div_d(c + at + 24, &rate + at, f64_from(k + 1));
+        k = k + 1;
+    }
+    return 1;
+}
+
+# How far (in ln P, either way) a series is good to 2^-120 of its first term, by its last two.
+#must_use
+fn _badal_series_reach(c): f64 {
+    var reach: f64 = 8.0;
+    var first: f64 = load64(c);
+    var k = _BADAL_DEGREE - 1;
+    while (k <= _BADAL_DEGREE) {
+        var last: f64 = load64(c + 24 * k);
+        last = f64_abs(last);
+        if (f64_is_finite(last) == 0) { return 0.0; }
+        if (last > 0.0) {
+            var part: f64 = ganita_f64_pow_cr((_BADAL_SERIES_TAIL * first) / last, 1.0 / f64_from(k));
+            part = part * 0.9;
+            if (part < reach) { reach = part; }
+        }
+        k = k + 1;
+    }
+    return reach;
+}
+
+# r = the polynomial c of a degree at s, by Horner's rule. r may be s.
+fn _badal_poly(r: *BadalTd, c, degree, s: *BadalTd): i64 {
+    var sum: BadalTd;
+    _badal_td_copy(&sum, c + 24 * degree);
+    var k = degree - 1;
+    while (k >= 0) {
+        _badal_td_mul(&sum, &sum, s);
+        _badal_td_add(&sum, &sum, c + 24 * k);
+        k = k - 1;
+    }
+    return _badal_td_copy(r, &sum);
+}
+
+# r = the same, and d = its derivative.
+fn _badal_poly_slope(r: *BadalTd, d: *BadalTd, c, degree, s: *BadalTd): i64 {
+    var sum: BadalTd;
+    var slope: BadalTd;
+    _badal_td_copy(&sum, c + 24 * degree);
+    _badal_td_set(&slope, 0.0);
+    var k = degree - 1;
+    while (k >= 0) {
+        _badal_td_mul(&slope, &slope, s);
+        _badal_td_add(&slope, &slope, &sum);
+        _badal_td_mul(&sum, &sum, s);
+        _badal_td_add(&sum, &sum, c + 24 * k);
+        k = k - 1;
+    }
+    _badal_td_copy(d, &slope);
+    return _badal_td_copy(r, &sum);
+}
+
+# 1 when the path of series c from its start, where ln(e_s(0 °C)/P) is y, to s, where its temperature is `to`, passes
+# through air at or below its saturation vapour pressure: at s, or where the temperature is _BADAL_TD_BOILING_TURN.
+#must_use
+fn _badal_boils(c, y: *BadalTd, s: *BadalTd, to: *BadalTd): i64 {
+    var here: BadalTd;
+    var share: BadalTd;
+    _badal_td_sub(&here, y, s);
+    if (_badal_vapour_share(&share, to, &here) == 1 && share.h >= 0.0) { return 1; }
+    var turn: *BadalTd = &_BADAL_TD_BOILING_TURN;
+    if (_badal_td_lt(c, turn) == _badal_td_lt(to, turn)) { return 0; }
+    var lo: f64 = 0.0;                                   # where it is, to an f64: ln q is flat there, so that is enough
+    var hi: f64 = s.h;
+    var falls = _badal_td_lt(to, turn);
+    var x: BadalTd;
+    var t: BadalTd;
+    var k = 0;
+    while (k < 64) {
+        _badal_td_set(&x, 0.5 * (lo + hi));
+        _badal_poly(&t, c, _BADAL_DEGREE, &x);
+        if (_badal_td_lt(&t, turn) == falls) { hi = x.h; } else { lo = x.h; }
+        k = k + 1;
+    }
+    _badal_td_sub(&here, y, &x);
+    return _badal_vapour_share(&share, turn, &here) == 1 && share.h >= 0.0;
+}
+
+# r = the temperature (K) of saturated air at t K after its pressure's logarithm has changed by `change`, where y is
+# ln(e_s(0 °C)/P) at the start. Returns 1, 0 when it is at or below its saturation vapour pressure on the way, or -1
+# when a term of the series overflows (past 1e70 K) or the way has not ended after _BADAL_STEPS series.
+#
+# The series' reach ends where q passes 1 by some 1e7/T², so past 1e7 K terms overflow on the way into that state as
+# well. There ln q changes by -dx, and so gets to 0 if there is more left of the way than of it.
+fn _badal_moist_adiabat_td(r: *BadalTd, t: *BadalTd, y: *BadalTd, change: *BadalTd): i64 {
+    var c: f64[123];
+    var now: BadalTd;
+    var here: BadalTd;
+    var left: BadalTd;
+    var step: BadalTd;
+    var next: BadalTd;
+    _badal_td_copy(&now, t);
+    _badal_td_copy(&here, y);
+    _badal_td_copy(&left, change);
+    var steps = 0;
+    while (steps < _BADAL_STEPS) {
+        steps = steps + 1;
+        if (_badal_moist_series(&c, &now, &here) == 0) { return 0; }
+        var reach: f64 = _badal_series_reach(&c);
+        if ((reach > 0.0) == 0) {
+            var short: BadalTd;
+            if (_badal_vapour_share(&short, &now, &here) == 1 && short.h > -0.001 && left.h < 2.0 * short.h
+              && _badal_td_lt(&_BADAL_TD_BOILING_TURN, &now) == 1) { return 0; }
+            return -1;
+        }
+        var last = f64_abs(left.h) <= reach;
+        if (last == 1) {
+            _badal_td_copy(&step, &left);
+        } else {
+            if (left.h < 0.0) { reach = -reach; }
+            _badal_td_set(&step, reach);
+        }
+        _badal_poly(&next, &c, _BADAL_DEGREE, &step);
+        if (_badal_boils(&c, &here, &step, &next) == 1) { return 0; }
+        _badal_td_copy(&now, &next);
+        if (last == 1) { return 1 + _badal_td_copy(r, &now); }
+        _badal_td_sub(&here, &here, &step);
+        _badal_td_sub(&left, &left, &step);
+    }
+    return -1;
+}

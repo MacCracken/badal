@@ -1,0 +1,90 @@
+# logging.tcyr — BADAL_LOG and the warnings, which it compiles in whatever the command line says.
+
+#ifndef BADAL_LOGGING
+#define BADAL_LOGGING
+#endif
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# What sakshi passed on: how many, and the last one's level and text.
+var seen = 0;
+var seen_level = 0;
+var seen_text: i64[64];
+
+# sakshi's hook: keeps the event.
+fn on_event(ts, level, category, msg, n, sixth): i64 {
+    seen = seen + 1;
+    seen_level = level;
+    if (n > 500) { n = 500; }
+    memcpy(&seen_text, msg, n);
+    store8(&seen_text + n, 0);
+    return 0;
+}
+
+# Asserts the level that a value of BADAL_LOG asks for; -1 for one that is not understood.
+fn asks(list: cstring, level) { return assert_eq(_badal_log_list(list, strlen(list)), level, list); }
+
+# The lists, as tracing-subscriber's filter reads them for one target.
+fn lists() {
+    test_group("BADAL_LOG");
+    asks("", 0);
+    asks("warn", 2);
+    asks("TRACE", 5);
+    asks("off", 0);
+    asks("4", 4);
+    asks("6", -1);
+    asks("loud", -1);
+    asks("badal", 5);
+    asks("badal=debug", 4);
+    asks("badal=+3", 3);
+    asks("info,badal=error", 1);
+    asks("badal=error,info", 1);
+    asks("error,info", 3);
+    asks("badal::soorat=debug", -1);
+    asks("hisab=debug", -1);
+}
+
+# The warnings wait for badal_log_init, and for the level.
+fn warnings() {
+    test_group("the warnings");
+    var w: BadalWindVectorField;
+    badal_wind_vector_field_init(&w, 0);
+    assert_eq(sakshi_set_emit_hook(&on_event), 0, "the hook is the suite's own");
+    badal_wind_vector_field_uniform_surface(&w, -1, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+    assert_eq(seen, 0, "none before badal_log_init");
+    var level = badal_log_init();
+    assert(level >= 0 && level <= 5, "it gives the level");
+    assert_eq(badal_log_init(), level, "... and the same again");
+    sakshi_set_level(2);
+    _badal_log_level = 2;
+    badal_wind_vector_field_uniform_surface(&w, -1, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+    assert(seen == 1 && seen_level == 2, "a grid that cannot be warns");
+    assert_streq(&seen_text, "badal::soorat: a wind field of -1 × 2 is too large; it is left empty",
+      "... with its size");
+    var m: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&m, 0);
+    badal_cloud_coverage_map_from_noise(&m, 0x7FFFFFFFFFFFFFFF, 2, 0.0, 0.0, 1.0, 0.5, 1.0, 1);
+    var r: BadalPrecipitationMap;
+    badal_precipitation_map_init(&r, 0);
+    badal_precipitation_map_uniform(&r, 0x7FFFFFFFFFFFFFFF, 2, 0.0, 0.0, 1.0, 1.0, 0);
+    var s: BadalAtmosphericSection;
+    badal_atmospheric_section_init(&s, 0);
+    badal_atmospheric_section_isa(&s, 0.0, 1.0, 0x7FFFFFFFFFFFFFFF, 1.0, 2);
+    assert_eq(seen, 4, "so does each of the other three");
+    sakshi_set_level(1);
+    badal_wind_vector_field_uniform_surface(&w, -1, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+    assert_eq(seen, 4, "none at the level of errors");
+    assert_neq(sakshi_set_emit_hook(0), 0, "... and is given back");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    lists();
+    warnings();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

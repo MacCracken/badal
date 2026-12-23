@@ -1,0 +1,240 @@
+# thermal.cyr — heat and water between the ground and the air, with ushma's materials.
+# spec: thermal.rs, 1.1.1's `thermo` feature; here the bundle dist/badal-thermo.cyr
+#
+# Results come from `out` pointers where there is more than one or a refusal is possible. A state is one that
+# badal_atmospheric_state_new made.
+
+# How the net radiation at a surface is spent (W/m²).
+struct BadalSurfaceEnergyBalance {
+    net_radiation: f64;                                  # what comes in; above 0 the surface warms
+    ground_heat_flux: f64;                               # into the soil
+    sensible_heat_flux: f64;                             # into the air, as heat
+    latent_heat_flux: f64;                               # into the air, as water vapour
+    residual: f64;                                       # what is left over: 0, since the parts are exact
+}
+
+# Puts the balance R = G + H + LE at `out`: G is ground_fraction, held to [0, 1], of the net radiation (W/m²), and H is
+# bowen_ratio times LE. The ratio may be below 0, as over a wet field in a warm wind; at -1 or below there is no such
+# split, and it is taken as 0, as a NaN is. Returns BADAL_ERR_NONE.
+fn badal_surface_energy_balance(out: *BadalSurfaceEnergyBalance, net_radiation: f64, ground_fraction: f64,
+  bowen_ratio: f64): i64 {
+    var share: BadalTd;
+    var left: BadalTd;
+    var whole: BadalTd;
+    var beta: f64 = 0.0;
+    if (bowen_ratio > -1.0) { beta = bowen_ratio; }
+    _badal_td_set(&share, ground_fraction);
+    _badal_td_clamp(&share, &share, 0.0, 1.0);
+    _badal_td_rsub_d(&left, 1.0, &share);
+    _badal_td_mul_d(&share, &share, net_radiation);
+    _badal_td_mul_d(&left, &left, net_radiation);
+    _badal_td_sum_dd(&whole, 1.0, beta);
+    _badal_td_div(&left, &left, &whole);
+    out.net_radiation = net_radiation;
+    out.ground_heat_flux = _badal_td_round(&share);
+    out.latent_heat_flux = _badal_td_round(&left);
+    _badal_td_mul_d(&left, &left, beta);
+    out.sensible_heat_flux = _badal_td_round(&left);
+    var sum: f64 = out.ground_heat_flux + out.latent_heat_flux + out.sensible_heat_flux;
+    out.residual = 0.0;
+    if (sum != sum) { out.residual = sum; }
+    return BADAL_ERR_NONE;
+}
+
+# r = the vapour pressure that a state's air lacks (Pa), and es = what it would hold.
+fn _badal_deficit_td(r: *BadalTd, es: *BadalTd, state: *BadalAtmosphericState): i64 {
+    var t: BadalTd;
+    _badal_celsius_td(&t, state.temperature_k);
+    _badal_saturation_td(es, &t);
+    _badal_td_sum_dd(r, 100.0, -state.humidity_percent);
+    _badal_td_div_d(r, r, 100.0);
+    return _badal_td_mul(r, r, es);
+}
+
+# How much water a reference field of grass gives the air (mm a day), not negative: FAO-56, eq. 6, (0.408 Δ (Rn -
+# G) + γ 900/(T + 273) u₂ (es - ea))/(Δ + γ (1 + 0.34 u₂)), for the net radiation and the heat into the soil
+# (MJ/m² a day) and the wind at 2 m (m/s). γ is 0.665e-3 of the state's pressure, eq. 8; es and Δ are
+# badal_saturation_vapor_pressure and its slope.
+#must_use
+fn badal_penman_monteith_et0(state: *BadalAtmosphericState, net_radiation_mj: f64, ground_heat_flux_mj: f64,
+  wind_speed_2m: f64): f64 {
+    var es: BadalTd;
+    var lack: BadalTd;
+    _badal_deficit_td(&lack, &es, state);
+    if (es.h <= 0.0) { return 0.0; }
+    var wind: f64 = 0.0;
+    if (wind_speed_2m > 0.0) { wind = wind_speed_2m; }
+    var slope: BadalTd;                                  # Δ, es a b/(t + b)² (Pa/K)
+    var gamma: BadalTd;                                  # γ (Pa/K)
+    var a: BadalTd;
+    var b: BadalTd;
+    _badal_celsius_td(&a, state.temperature_k);
+    _badal_td_add(&a, &a, &_BADAL_TD_MAGNUS_B);
+    _badal_td_mul(&a, &a, &a);
+    _badal_td_mul(&slope, &es, &_BADAL_TD_MAGNUS_AB);
+    _badal_td_div(&slope, &slope, &a);
+    _badal_td_set(&gamma, state.pressure_pa);
+    _badal_td_mul_d(&gamma, &gamma, 665.0);
+    _badal_td_div_d(&gamma, &gamma, 1000000.0);
+    _badal_td_sum_dd(&a, net_radiation_mj, -ground_heat_flux_mj);
+    _badal_td_mul(&a, &a, &slope);
+    _badal_td_mul_d(&a, &a, 408.0);                      # the fraction × 1000, with es in Pa
+    _badal_celsius_td(&b, state.temperature_k);
+    _badal_td_add_d(&b, &b, 273.0);
+    _badal_td_div(&b, &gamma, &b);
+    _badal_td_mul_d(&b, &b, 900.0);
+    _badal_td_mul_d(&b, &b, wind);
+    _badal_td_mul(&b, &b, &lack);
+    _badal_td_add(&a, &a, &b);
+    _badal_td_prod_dd(&b, 34.0, wind);
+    _badal_td_div_d(&b, &b, 100.0);
+    _badal_td_add_d(&b, &b, 1.0);
+    _badal_td_mul(&b, &b, &gamma);
+    _badal_td_add(&b, &b, &slope);
+    if (a.h <= 0.0) { return 0.0; }
+    _badal_td_mul_d(&b, &b, 1000.0);
+    _badal_td_div(&a, &a, &b);
+    return _badal_td_round(&a);
+}
+
+# The evaporation from open water (mm a day): 2.6 (1 + 0.54 u)(es - ea), the vapour pressures in kPa, for the wind
+# (m/s). Penman's wind function (1948).
+#must_use
+fn badal_open_water_evaporation(state: *BadalAtmosphericState, wind_speed_ms: f64): f64 {
+    var es: BadalTd;
+    var r: BadalTd;
+    var w: BadalTd;
+    _badal_deficit_td(&r, &es, state);
+    _badal_td_set(&w, 0.0);
+    if (wind_speed_ms > 0.0) { _badal_td_prod_dd(&w, wind_speed_ms, 54.0); }
+    _badal_td_add_d(&w, &w, 100.0);
+    _badal_td_mul(&r, &r, &w);
+    _badal_td_mul_d(&r, &r, 26.0);
+    _badal_td_div_d(&r, &r, 1000000.0);
+    return _badal_td_round(&r);
+}
+
+# The heat a surface gives the air (W/m²): ρ cp C u (T_surface - T_air) for the transfer coefficient C = 0.003,
+# temperatures (K), a wind (m/s) and a density (kg/m³). Below 0 the surface takes it.
+#must_use
+fn badal_sensible_heat_flux(surface_temp_k: f64, air_temp_k: f64, wind_speed_ms: f64, air_density: f64): f64 {
+    var r: BadalTd;
+    var wind: f64 = 0.0;
+    if (wind_speed_ms > 0.0) { wind = wind_speed_ms; }
+    _badal_td_sum_dd(&r, surface_temp_k, -air_temp_k);
+    _badal_td_mul_d(&r, &r, wind);
+    _badal_td_mul_d(&r, &r, air_density);
+    _badal_td_mul_d(&r, &r, 3015.0);                     # 1000 × 0.003 × 1005
+    _badal_td_div_d(&r, &r, 1000.0);
+    return _badal_td_round(&r);
+}
+
+# The heat that water evaporating from a surface takes with it (W/m²): ρ L C u Δq m, for Δq = 0.622 (es(T_surface) -
+# ea)/P, C = 0.003, the surface's temperature (K), a wind (m/s) and the share m of the surface that is wet, held to [0,
+# 1]. No less than 0. The pressure cancels against the density's.
+#must_use
+fn badal_latent_heat_flux(state: *BadalAtmosphericState, surface_temp_k: f64, wind_speed_ms: f64,
+  moisture_availability: f64): f64 {
+    if (state.pressure_pa <= 0.0) { return 0.0; }        # no air
+    var r: BadalTd;
+    var t: BadalTd;
+    var ea: BadalTd;
+    var wet: BadalTd;
+    var wind: f64 = 0.0;
+    if (wind_speed_ms > 0.0) { wind = wind_speed_ms; }
+    _badal_celsius_td(&t, surface_temp_k);
+    _badal_saturation_td(&r, &t);
+    _badal_celsius_td(&t, state.temperature_k);
+    _badal_saturation_td(&ea, &t);
+    _badal_td_mul_d(&ea, &ea, state.humidity_percent);
+    _badal_td_div_d(&ea, &ea, 100.0);
+    _badal_td_sub(&r, &r, &ea);
+    if (r.h <= 0.0) { return 0.0; }
+    _badal_td_set(&wet, moisture_availability);
+    _badal_td_clamp(&wet, &wet, 0.0, 1.0);
+    _badal_td_mul(&r, &r, &wet);
+    _badal_td_mul_d(&r, &r, wind);
+    _badal_td_mul_d(&r, &r, 45717.0);                    # 10 × 2 450 000 × 0.003 × 0.622
+    _badal_td_div_d(&r, &r, 10.0);
+    _badal_td_div(&r, &r, &_BADAL_TD_R_AIR);
+    _badal_td_div_d(&r, &r, state.temperature_k);
+    return _badal_td_round(&r);
+}
+
+# Puts the heat that goes into the ground (W/m²) at `out`: Fourier's k (T_surface - T_deep)/depth, for two temperatures
+# (K), a depth (m) and an ushma material. BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not finite,
+# BADAL_ERR_INVALID_PARAMETER for a depth that is not positive and finite, or BADAL_ERR_COMPUTATION where ushma refuses
+# the material or the depth; on each `out` is as it was.
+fn badal_ground_heat_flux(surface_temp_k: f64, deep_temp_k: f64, depth_m: f64, material: *UsMaterial, out,
+  err: *BadalError): i64 {
+    if (f64_is_finite(surface_temp_k) == 0 || f64_is_finite(deep_temp_k) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_TEMPERATURE,
+          "ground heat flux needs finite temperatures, got {} K and {} K",
+          load64(&surface_temp_k), load64(&deep_temp_k));
+    }
+    if (depth_m <= 0.0 || f64_is_finite(depth_m) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "depth {} m must be positive and finite", load64(&depth_m),
+          0);
+    }
+    var checked, refusal = us_conduction(material.conductivity, 1.0, surface_temp_k, deep_temp_k, depth_m);
+    if (checked == Err) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "ground heat flux: ushma refuses it with code {i}", refusal, 0);
+    }
+    var r: BadalTd;
+    _badal_td_sum_dd(&r, surface_temp_k, -deep_temp_k);
+    _badal_td_mul_d(&r, &r, material.conductivity);
+    _badal_td_div_d(&r, &r, depth_m);
+    var q: f64 = _badal_td_round(&r);
+    store64(out, load64(&q));
+    return BADAL_ERR_NONE;
+}
+
+# Puts what a surface loses to the sky by radiation (W/m²) at `out`: ε σ (T_surface⁴ - T_sky⁴), for two
+# temperatures (K). BADAL_ERR_COMPUTATION, with `out` as it was, where ushma refuses the emissivity, which must be
+# in [0, 1], or a temperature, which must be finite and not negative.
+fn badal_radiative_cooling(surface_temp_k: f64, sky_temp_k: f64, emissivity: f64, out, err: *BadalError): i64 {
+    var checked, refusal = us_radiation(emissivity, 1.0, surface_temp_k, sky_temp_k);
+    if (checked == Err) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "radiative cooling: ushma refuses it with code {i}", refusal, 0);
+    }
+    var r: BadalTd;                                      # (a - b)(a + b)(a² + b²)
+    var x: BadalTd;
+    var y: BadalTd;
+    _badal_td_sum_dd(&r, surface_temp_k, -sky_temp_k);
+    _badal_td_sum_dd(&x, surface_temp_k, sky_temp_k);
+    _badal_td_mul(&r, &r, &x);
+    _badal_td_prod_dd(&x, surface_temp_k, surface_temp_k);
+    _badal_td_prod_dd(&y, sky_temp_k, sky_temp_k);
+    _badal_td_add(&x, &x, &y);
+    _badal_td_mul(&r, &r, &x);
+    _badal_td_mul(&r, &r, &_BADAL_TD_STEFAN_BOLTZMANN);
+    _badal_td_mul_d(&r, &r, emissivity);
+    var q: f64 = _badal_td_round(&r);
+    store64(out, load64(&q));
+    return BADAL_ERR_NONE;
+}
+
+# How fast heat spreads through air (m²/s) at a density (kg/m³): 0.026/(ρ cp), the conductivity being that near 20
+# °C. 0 for no air.
+#must_use
+fn badal_air_thermal_diffusivity(density: f64): f64 {
+    if (density <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    var d: BadalTd;
+    _badal_td_prod_dd(&d, density, 1005000.0);
+    _badal_td_set(&r, 26.0);
+    _badal_td_div(&r, &r, &d);
+    return _badal_td_round(&r);
+}
+
+# The heat that a wind (m/s) takes from a flat surface (W/(m² K)): Jürges' 5.7 + 3.8 V, meant for up to 5 m/s. 5 in
+# calm air, or for a length (m) at or below 0, which has no other part.
+#must_use
+fn badal_atmospheric_htc(wind_speed_ms: f64, length_scale_m: f64): f64 {
+    if (wind_speed_ms <= 0.0 || length_scale_m <= 0.0) { return 5.0; }
+    var r: BadalTd;
+    _badal_td_prod_dd(&r, 38.0, wind_speed_ms);
+    _badal_td_add_d(&r, &r, 57.0);
+    _badal_td_div_d(&r, &r, 10.0);
+    return _badal_td_round(&r);
+}

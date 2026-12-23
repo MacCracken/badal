@@ -1,0 +1,107 @@
+# bits.tcyr — wild numbers: every function on arguments of any size and kind, which has to end, and to give the same
+# bits on every target. DIGEST was taken on x86_64 Linux; the suite asserts it on each target it runs on. A change of an
+# answer changes it: with -D BITS_EACH the suite prints a digest of each function, to tell which.
+#
+# The oracle compares the targets on ordinary arguments too (scripts/oracle/truth.sh --targets). Neither says that an
+# answer is right: tests/truth.tcyr does.
+
+include "tests/functions.cyr"
+include "lib/assert.cyr"
+
+const DIGEST = 854050881037989488;
+const ROWS = 200;                                         # for each function
+
+var state = 0x2545F4914F6CDD1D;
+
+# The next 64 pseudo-random bits (xorshift64*).
+fn bits(): i64 {
+    state = state ^ (state >> 12);
+    state = state ^ (state << 25);
+    state = state ^ (state >> 27);
+    return state * 0x2545F4914F6CDD1D;
+}
+
+# The bits of numbers that end a range, or are none: 0, -0, the infinities, two NaNs, the least and the greatest of
+# their kinds, 1, -1, 100, 273.15 and -273.15.
+var edges: i64[16] = {
+    0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 1,
+    0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF, 0x3FF0000000000000,
+    0xBFF0000000000000, 0x4059000000000000, 0x4071126666666666, 0xC071126666666666
+};
+
+# An argument: an edge, any bits at all, or a number of an ordinary size, 2^-20 to 2^20, of either sign.
+fn wild(): i64 {
+    var kind = (bits() >> 40) & 3;
+    var b = bits();
+    if (kind == 0) { return edges[(b >> 20) & 15]; }
+    if (kind == 1) { return b; }
+    return (b & 0x800FFFFFFFFFFFFF) | ((1003 + ((b >> 53) & 1023) % 41) << 52);
+}
+
+# Which argument of a function is a count, an index or a day, from 0, and how many it can be from its least one on. -1
+# for a function that has none. The test's wrappers take them as f64s, and they have to be whole numbers.
+fn counted(name: cstring): (i64, i64, i64) {
+    if (streq(name, "badal_sounding_cape_cin") == 1) { return (0, 12, 2); }
+    if (streq(name, "badal_rain_rate") == 1 || streq(name, "badal_precipitation_type") == 1) { return (0, 10, 0); }
+    if (streq(name, "badal_solar_declination") == 1) { return (0, 65536, 0); }
+    if (streq(name, "badal_frost_risk") == 1) { return (1, 65536, 0); }
+    if (streq(name, "badal_atmospheric_section_isa") == 1) { return (1, 40, 1); }
+    if (streq(name, "badal_classify_stability") == 1) { return (1, 2, 0); }
+    if (streq(name, "badal_extraterrestrial_radiation_daily") == 1) { return (1, 65536, 0); }
+    if (streq(name, "badal_clear_sky_insolation_daily") == 1) { return (1, 65536, 0); }
+    if (streq(name, "badal_cloud_coverage_map_from_noise") == 1) { return (5, 1000000, 0); }
+    if (streq(name, "badal_wind_vector_field_add_turbulence") == 1) { return (8, 1000000, 0); }
+    return (-1, 1, 0);
+}
+
+# The bits of x.
+fn load64_of(x: f64): i64 { return load64(&x); }
+
+fn main(): i64 {
+    alloc_init();
+    fl_poison_enable();                                  # it counts live blocks only then
+    add_all();
+    test_group("wild numbers");
+    var live = fl_live_count();
+    var args: i64[28];
+    var out: i64[5];
+    var digest = 0xCBF29CE484222325;
+    var asked = 0;
+    var k = 0;
+    while (k < known) {
+        var own = 0xCBF29CE484222325;
+        var r = 0;
+        var at, many, least = counted(names[k]);
+        while (r < ROWS && memeq(names[k], "td.", 3) == 0) {
+            var i = 0;
+            while (i < 28) { args[i] = wild(); i = i + 1; }
+            if (at >= 0) { args[at] = load64_of(f64_from(least + (bits() >> 20) % many)); }
+            memset(&out, 0, 40);
+            var code = answer(k, &args, &out);
+            own = (own ^ code) * 0x100000001B3;
+            i = 0;
+            while (i < 5) { own = (own ^ out[i]) * 0x100000001B3; own = own ^ (own >> 29); i = i + 1; }
+            asked = asked + 1;
+            r = r + 1;
+        }
+        digest = (digest ^ own) * 0x100000001B3;
+        digest = digest ^ (digest >> 29);
+        #ifdef BITS_EACH
+        println(names[k]);
+        print_num(own);
+        println("");
+        #endif
+        k = k + 1;
+    }
+    assert_gt(asked, 20000, "each function is asked");
+    print_num(digest);
+    println(" is the digest of the answers");
+    assert_eq(digest, DIGEST, "the answers are x86_64's, bit for bit");
+    assert_eq(fl_live_count(), live, "every block is given back");
+    var failed = assert_summary();
+    if (failed > 100) { return 100; }
+    return failed;
+}
+
+var status = main();
+sys_exit_group(status);

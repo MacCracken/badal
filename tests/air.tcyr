@@ -1,0 +1,290 @@
+# air.tcyr — pressure, moisture and wind: the crate's tests of pressure.rs, moisture.rs and wind.rs.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# rust src/pressure.rs: barometric_at_sea_level, barometric_decreases_with_altitude, pressure_gradient_force_basic
+# rust src/pressure.rs: geostrophic_wind_basic, sea_level_correction_increases_pressure, zero_altitude_no_correction
+# rust src/pressure.rs: geostrophic_wind_zero_coriolis, sea_level_correction_mean_column_temperature
+fn pressures() {
+    test_group("pressure");
+    near(badal_barometric_pressure(0.0, 101325.0, 288.15), 101325.0, 1.0, "at sea level it is sea level's");
+    less(badal_barometric_pressure(5000.0, 101325.0, 255.0), 101325.0, "less at 5 km");
+    near(badal_pressure_gradient_force(1.0, 1.225), -0.816, 0.01, "the force of 1 Pa/m");
+    inside(badal_geostrophic_wind_speed(0.01, 1.225, 0.0001), 50.0, 120.0, "a geostrophic wind");
+    same(badal_geostrophic_wind_speed(0.01, 1.225, 0.0), 0.0, "... none on the equator");
+    less(95000.0, badal_sea_level_correction(95000.0, 500.0, 280.0), "more at sea level than at a station");
+    near(badal_sea_level_correction(101325.0, 0.0, 288.15), 101325.0, 1.0, "the same at a station at 0 m");
+    var p: f64 = badal_sea_level_correction(85000.0, 1500.0, 283.15);
+    near(p, 101551.8, 0.1, "850 hPa at 1500 m and 10 °C, by the column's mean temperature");
+    near(p, 85000.0 * f64_exp((BADAL_G * 1500.0) / (BADAL_R_AIR * (283.15 + 0.0065 * 750.0))), 0.000000001,
+      "... exactly");
+}
+
+# rust src/pressure.rs: geostrophic_wind_vector_buys_ballot
+fn buys_ballot() {
+    test_group("the geostrophic wind as a vector");
+    var g: HVec2d;
+    var v: HVec2d;
+    hvec2d_set(&g, 0.0, -0.01);
+    badal_geostrophic_wind(&v, &g, 1.225, 0.0001);
+    assert(v.x > 0.0 && f64_abs(v.y) < 0.000000000000001, "low pressure to the north gives a westerly");
+    near(hvec2d_length(&v), badal_geostrophic_wind_speed(0.01, 1.225, 0.0001), 0.000000000001,
+      "... of the scalar's speed");
+    hvec2d_set(&g, -0.01, 0.0);
+    badal_geostrophic_wind(&v, &g, 1.225, 0.0001);
+    assert(v.y < 0.0 && f64_abs(v.x) < 0.000000000000001, "low pressure to the east gives a northerly");
+    hvec2d_set(&g, 0.003, -0.007);
+    badal_geostrophic_wind(&v, &g, 1.0, 0.0001);
+    near(v.x * g.x + v.y * g.y, 0.0, 0.000000001, "it blows along the isobars");
+    badal_geostrophic_wind(&v, &g, 1.0, 0.0);
+    assert(v.x == 0.0 && v.y == 0.0, "none on the equator");
+}
+
+# rust src/pressure.rs: altimeter_setting_at_elevation, altimeter_setting_at_sea_level
+# rust src/pressure.rs: altimeter_setting_icao_closed_form, altimeter_setting_ignores_temperature
+# rust src/pressure.rs: altimeter_reads_field_elevation
+fn altimeters() {
+    test_group("the altimeter setting");
+    var q: f64 = badal_altimeter_setting(95000.0, 500.0, 280.0);
+    less(95000.0, q, "it is above the station's pressure");
+    near(badal_altimeter_setting(101325.0, 0.0, 288.15), 101325.0, 1.0, "... and the same at 0 m");
+    var n: f64 = (BADAL_LAPSE_RATE * BADAL_R_AIR) / BADAL_G;
+    var here: f64 = f64_pow(95000.0, n);
+    var sum: f64 = f64_pow(101325.0, n);
+    sum = here + (sum * BADAL_LAPSE_RATE * 500.0) / 288.15;
+    near(q, f64_pow(sum, 1.0 / n), 0.000001, "ICAO's closed form");
+    near(q, 100841.4, 0.1, "950 hPa at 500 m is 1008.41 hPa");
+    n = 0.190284;
+    here = f64_pow(950.0, n);
+    sum = f64_pow(1013.25, n);
+    sum = here + (sum * 0.0065 * 500.0) / 288.0;
+    near(q / 100.0, f64_pow(sum, 1.0 / n), 0.03, "the National Weather Service's form, less its 0.3 mb");
+    same(badal_altimeter_setting(95000.0, 500.0, 250.0), badal_altimeter_setting(95000.0, 500.0, 310.0),
+      "the temperature has no say");
+    var up: f64 = badal_pressure_altitude(88000.0);
+    up = up - badal_pressure_altitude(badal_altimeter_setting(88000.0, 1234.0, 0.0));
+    near(up, 1234.0, 0.000001, "an altimeter so set reads the field's elevation");
+}
+
+# rust src/moisture.rs: saturation_vp_at_20c, saturation_vp_at_0c, saturation_vp_increases_with_temp
+# rust src/moisture.rs: mixing_ratio_basic, relative_humidity_100_percent, relative_humidity_50_percent
+# rust src/moisture.rs: specific_humidity_positive, saturation_vp_reference_values, saturation_vp_below_pole_is_zero
+fn vapour() {
+    test_group("water vapour");
+    near(badal_saturation_vapor_pressure(20.0), 2338.0, 50.0, "2,338 Pa at 20 °C");
+    near(badal_saturation_vapor_pressure(20.0), 2336.9, 0.1, "... by Bolton 2,336.9");
+    near(badal_saturation_vapor_pressure(20.0) / 2338.8, 1.0, 0.001, "... within 0.1 % of Wexler");
+    near(badal_saturation_vapor_pressure(0.0), 611.2, 0.000000001, "611.2 Pa at 0 °C");
+    near(badal_saturation_vapor_pressure(30.0), 4245.6, 0.1, "4,245.6 Pa at 30 °C");
+    less(badal_saturation_vapor_pressure(20.0), badal_saturation_vapor_pressure(30.0), "more in warmer air");
+    same(badal_saturation_vapor_pressure(-243.5), 0.0, "none at the formula's pole");
+    same(badal_saturation_vapor_pressure(-260.0), 0.0, "... or below it");
+    less(badal_saturation_vapor_pressure(-200.0), 0.000001, "next to none above it");
+    inside(badal_mixing_ratio(1000.0, 101325.0), 0.0, 0.05, "a mixing ratio");
+    less(0.0, badal_specific_humidity(1000.0, 101325.0), "a specific humidity");
+    near(badal_relative_humidity(2338.0, 2338.0), 100.0, 0.01, "saturated air");
+    near(badal_relative_humidity(1169.0, 2338.0), 50.0, 0.5, "half saturated");
+}
+
+# rust src/moisture.rs: dew_point_reasonable, dew_point_100_percent_equals_temp, dew_point_zero_humidity_returns_none
+# rust src/moisture.rs: dew_point_negative_humidity_returns_none, dew_point_over_100_returns_none
+# rust src/moisture.rs: dew_point_nan_humidity_returns_none, dew_point_reference_value
+fn dew_points() {
+    test_group("the dew point");
+    assert_eq(badal_dew_point(20.0, 50.0, &out), 1, "it exists at 50 %");
+    near(out, 9.27, 0.01, "... at 9.27 °C for 20 °C");
+    near(badal_saturation_vapor_pressure(out) / badal_saturation_vapor_pressure(20.0), 0.5, 0.000000000001,
+      "... where half the vapour saturates the air");
+    assert_eq(badal_dew_point(20.0, 100.0, &out), 1, "it exists at 100 %");
+    same(out, 20.0, "... at the air's temperature");
+    out = 7.0;
+    assert_eq(badal_dew_point(20.0, 0.0, &out), 0, "none in dry air");
+    assert_eq(badal_dew_point(20.0, -10.0, &out), 0, "none below 0 %");
+    assert_eq(badal_dew_point(20.0, 101.0, &out), 0, "none above 100 %");
+    assert_eq(badal_dew_point(20.0, F64_NAN, &out), 0, "none for a NaN");
+    same(out, 7.0, "... and nothing is stored");
+}
+
+# The National Weather Service's chart (°F): the temperature, the humidity (%) and the heat index.
+var chart: f64[18] = {
+    90.0, 40.0, 91.0,
+    90.0, 70.0, 106.0,
+    100.0, 40.0, 109.0,
+    96.0, 65.0, 121.0,
+    86.0, 90.0, 105.0,
+    104.0, 55.0, 137.0,
+};
+
+# rust src/moisture.rs: heat_index_cool_uses_steadman_simple_formula, heat_index_matches_nws_chart
+# rust src/moisture.rs: heat_index_low_humidity_adjustment_in_fahrenheit, heat_index_continuous_at_old_cutoff
+# rust src/moisture.rs: heat_index_hot_humid
+fn heat() {
+    test_group("the heat index");
+    near(badal_heat_index(20.0, 50.0), 19.361, 0.001, "Steadman's simple form in mild air");
+    same(badal_heat_index(0.0, 80.0), 0.0, "the air's temperature in cold air");
+    var k = 0;
+    while (k < 6) {
+        var hi: f64 = badal_heat_index((chart[3 * k] - 32.0) / 1.8, chart[3 * k + 1]);
+        near(hi * 1.8 + 32.0, chart[3 * k + 2], 1.0, "the chart");
+        k = k + 1;
+    }
+    var f: f64 = -42.379 + 2.04901523 * 104.0 + 10.14333127 * 5.0;
+    f = f - 0.22475541 * 520.0 - 0.00683783 * 10816.0 - 0.05481717 * 25.0;
+    f = f + 0.00122874 * 54080.0 + 0.00085282 * 2600.0 - 0.00000199 * 270400.0;
+    near(badal_heat_index(40.0, 5.0), (f - 2.0 * f64_sqrt(8.0 / 17.0) - 32.0) / 1.8, 0.000000001,
+      "dry air's adjustment, in °F");
+    near(badal_heat_index(27.0, 100.0), badal_heat_index(26.99, 100.0), 0.1, "no jump at 27 °C");
+    less(35.0, badal_heat_index(35.0, 80.0), "hot and humid feels hotter");
+}
+
+# rust src/moisture.rs: wet_bulb_below_dry_bulb, wet_bulb_extreme_hot, wet_bulb_freezing, wet_bulb_stull_reference_value
+# rust src/moisture.rs: psychrometric_wet_bulb_chart_values, psychrometric_wet_bulb_inverts_ashrae_relation
+# rust src/moisture.rs: psychrometric_wet_bulb_properties
+fn wet_bulbs() {
+    test_group("the wet bulb");
+    less(badal_wet_bulb_temperature(30.0, 50.0), 30.0, "Stull: below the dry bulb");
+    inside(badal_wet_bulb_temperature(45.0, 90.0), 30.0, 50.0, "... in extreme heat");
+    less(badal_wet_bulb_temperature(0.0, 50.0), 0.0, "... at 0 °C");
+    near(badal_wet_bulb_temperature(20.0, 50.0), 13.7, 0.05, "... his example");
+    badal_wet_bulb_temperature_psychrometric(30.0, 50.0, 101325.0, &out, 0);
+    near(out, 22.0, 0.05, "the psychrometric chart at 30 °C");
+    badal_wet_bulb_temperature_psychrometric(20.0, 50.0, 101325.0, &out, 0);
+    near(out, 13.8, 0.05, "... and at 20 °C");
+    near(out, badal_wet_bulb_temperature(20.0, 50.0), 0.1, "... near Stull's");
+    var sea: f64 = out;
+    badal_wet_bulb_temperature_psychrometric(20.0, 50.0, 70000.0, &out, 0);
+    less(out, sea, "lower at 700 hPa");
+    badal_dew_point(20.0, 50.0, &out);
+    inside(sea, out, 20.0, "between the dew point and the dry bulb");
+    badal_wet_bulb_temperature_psychrometric(25.0, 100.0, 101325.0, &out, 0);
+    near(out, 25.0, 0.000000001, "the dry bulb in saturated air");
+    # ASHRAE's relation at the wet bulb gives the air's own mixing ratio
+    badal_wet_bulb_temperature_psychrometric(35.0, 20.0, 95000.0, &out, 0);
+    var s: f64 = badal_saturation_vapor_pressure(out);
+    var w: f64 = (0.621945 * s) / (95000.0 - s);
+    w = ((2501.0 - 2.326 * out) * w - 1.006 * (35.0 - out)) / (2501.0 + 1.86 * 35.0 - 4.186 * out);
+    s = 0.2 * badal_saturation_vapor_pressure(35.0);
+    near(w, (0.621945 * s) / (95000.0 - s), 0.000000000001, "it solves ASHRAE's relation");
+    assert_neq(badal_wet_bulb_temperature_psychrometric(20.0, 0.0, 100000.0, &out, err), 0, "none in dry air");
+    assert_neq(badal_wet_bulb_temperature_psychrometric(F64_NAN, 50.0, 100000.0, &out, err), 0, "none for a NaN");
+    assert_neq(badal_wet_bulb_temperature_psychrometric(20.0, 50.0, 100.0, &out, err), 0, "none where water boils");
+}
+
+# rust src/wind.rs: coriolis_at_45_degrees, coriolis_at_equator, coriolis_at_pole, coriolis_reference_values
+fn coriolis() {
+    test_group("the Coriolis parameter");
+    var f: f64 = badal_coriolis_parameter(rad(45.0));
+    near(f, 0.000103127, 0.000000001, "at 45°");
+    near(badal_coriolis_parameter(0.0), 0.0, 0.0000000001, "at the equator");
+    near(badal_coriolis_parameter(rad(90.0)), 0.00014584, 0.0000001, "at the pole");
+    near(badal_coriolis_parameter(rad(30.0)), 0.00007292115, 0.000000000001, "at 30° it is Ω");
+    same(badal_coriolis_parameter(rad(-45.0)), -f, "the other sign in the south");
+}
+
+var force: f64[12] = { 0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7 };
+
+# rust src/wind.rs: wind_chill_cold, wind_chill_warm_no_effect, wind_chill_low_wind_no_effect, beaufort_calm
+# rust src/wind.rs: beaufort_hurricane, beaufort_moderate, beaufort_wmo_boundaries, beaufort_monotonic
+fn force_and_chill() {
+    test_group("wind chill and the Beaufort scale");
+    less(badal_wind_chill(-10.0, 30.0), -10.0, "wind makes the cold colder");
+    same(badal_wind_chill(15.0, 30.0), 15.0, "not in warm air");
+    same(badal_wind_chill(-10.0, 3.0), -10.0, "nor in calm air");
+    assert_eq(badal_beaufort_scale(0.2), 0, "calm");
+    assert_eq(badal_beaufort_scale(0.4), 1, "light air");
+    assert_eq(badal_beaufort_scale(6.0), 4, "a moderate breeze");
+    assert_eq(badal_beaufort_scale(35.0), 12, "a hurricane");
+    var k = 0;
+    while (k < 12) {
+        assert_eq(badal_beaufort_scale(force[k]), k + 1, "a force's lower bound");
+        assert_eq(badal_beaufort_scale(force[k] - 0.05), k, "... and just below it");
+        assert_gte(badal_beaufort_scale(f64_from(k + 1) * 2.5), badal_beaufort_scale(f64_from(k) * 2.5),
+          "it only grows");
+        k = k + 1;
+    }
+    assert_eq(badal_beaufort_scale(F64_NAN), 0, "a NaN is calm");
+    assert_eq(badal_beaufort_scale(-3.0), 0, "... as a negative speed is");
+    assert_eq(badal_beaufort_scale(F64_POS_INF), 12, "infinity is not");
+}
+
+# rust src/wind.rs: thermal_wind_shear_positive, thermal_wind_shear_zero_coriolis, thermal_wind_shear_zero_gradient
+# rust src/wind.rs: thermal_wind_vector_direction_and_magnitude
+fn thermal_wind() {
+    test_group("the thermal wind");
+    var f: f64 = badal_coriolis_parameter(rad(45.0));
+    var g: HVec2d;
+    var v: HVec2d;
+    less(0.0, badal_thermal_wind_shear(0.00001, f), "a shear");
+    same(badal_thermal_wind_shear(0.00001, 0.0), 0.0, "none on the equator");
+    same(badal_thermal_wind_shear(0.0, f), 0.0, "none in even air");
+    hvec2d_set(&g, 0.0, -0.00001);
+    badal_thermal_wind(&v, &g, f, 280.0);
+    assert(v.x > 0.0 && f64_abs(v.y) < 0.000000000000001, "colder to the north: more westerly with height");
+    near(hvec2d_length(&v), badal_thermal_wind_shear(0.00001, f), 0.000000000001, "... by the scalar's shear");
+    badal_thermal_wind(&v, &g, -f, 280.0);
+    less(v.x, 0.0, "easterly in the southern hemisphere");
+    hvec2d_set(&g, 0.00001, 0.0);
+    badal_thermal_wind(&v, &g, 0.0, 280.0);
+    assert(v.x == 0.0 && v.y == 0.0, "none on the equator");
+}
+
+var bearings: f64[8] = { 15.0, 90.0, 135.0, 180.0, 225.0, 270.0, 333.0, 360.0 };
+
+# rust src/wind.rs: wind_direction_from_south, wind_direction_from_west, wind_direction_from_north
+# rust src/wind.rs: wind_vector_inverts_speed_and_direction, wind_direction_cardinal_values, wind_direction_calm
+# rust src/wind.rs: wind_speed_basic
+fn directions() {
+    test_group("speed and direction");
+    same(badal_wind_direction(0.0, 1.0), 180.0, "a southerly");
+    same(badal_wind_direction(1.0, 0.0), 270.0, "a westerly");
+    same(badal_wind_direction(-1.0, 0.0), 90.0, "an easterly");
+    same(badal_wind_direction(1.0, 1.0), 225.0, "a south-westerly");
+    same(badal_wind_direction(0.0, -1.0), 360.0, "a northerly is 360");
+    same(badal_wind_direction(-0.0, -1.0), 360.0, "... from either side");
+    inside(badal_wind_direction(-0.01, -1.0), 0.0, 1.0, "just east of north");
+    inside(badal_wind_direction(0.01, -1.0), 359.0, 360.0, "just west of it");
+    same(badal_wind_direction(0.0, 0.0), 0.0, "calm is 0");
+    same(badal_wind_speed(3.0, 4.0), 5.0, "a speed");
+    var v: HVec2d;
+    var k = 0;
+    while (k < 8) {
+        badal_wind_vector(&v, 12.0, bearings[k]);
+        near(badal_wind_speed(v.x, v.y), 12.0, 0.000000000001, "a vector has the speed");
+        near(badal_wind_direction(v.x, v.y), bearings[k], 0.000000001, "... and the direction");
+        k = k + 1;
+    }
+    badal_wind_vector(&v, 5.0, 270.0);
+    assert(v.x == 5.0 && v.y == 0.0, "a westerly blows along x, exactly");
+    badal_wind_vector(&v, 5.0, 360.0);
+    assert(v.x == 0.0 && v.y == -5.0, "a northerly against y, exactly");
+}
+
+# rust src/wind.rs: log_profile_same_height, log_profile_higher, log_profile_lower
+fn profile() {
+    test_group("the logarithmic wind profile");
+    near(badal_log_wind_profile(10.0, 10.0, 10.0, 0.03), 10.0, 0.01, "the same at the same height");
+    less(10.0, badal_log_wind_profile(10.0, 10.0, 50.0, 0.03), "more higher up");
+    less(badal_log_wind_profile(10.0, 10.0, 2.0, 0.03), 10.0, "less lower down");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    pressures();
+    buys_ballot();
+    altimeters();
+    vapour();
+    dew_points();
+    heat();
+    wet_bulbs();
+    coriolis();
+    force_and_chill();
+    thermal_wind();
+    directions();
+    profile();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

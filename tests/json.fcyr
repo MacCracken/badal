@@ -1,0 +1,251 @@
+# json.fcyr — damaged JSON through every codec, and damaged BADAL_LOG lists through src/logging.cyr, under
+# `cyrius fuzz --poison=ab --bounds`.
+#
+# Each input is a document with a few bytes changed, cut short, or random bytes. A document that is read is written back
+# and read again to the same bytes; a refused one gives a reason and leaves the output as it was; and neither leaves a
+# block behind. One input in four is read with memory that runs out.
+
+#define BADAL_LOGGING
+
+include "tests/library.cyr"
+
+const ROUNDS = 60000;
+const ROOM = 700;
+const RECORDS = 9;                                       # forms that are records; the four enums follow them
+const FORMS = 13;
+const WORDS = 32;                                        # room for the largest record, in words
+
+var state = 0x2545F4914F6CDD1D;
+var bad = 0;
+var read = 0;
+var short_of = 0;
+var logs = 0;
+
+# The next pseudo-random integer in 0 to n - 1 (xorshift64*).
+fn below(n): i64 {
+    state = state ^ (state >> 12);
+    state = state ^ (state << 25);
+    state = state ^ (state >> 27);
+    return ((state * 0x2545F4914F6CDD1D) >> 1) % n;
+}
+
+# Counts a broken promise, and says which the first few times.
+fn expect(held, what: cstring): i64 {
+    if (held == 1) { return 0; }
+    bad = bad + 1;
+    if (bad <= 10) { println(what); }
+    return 0;
+}
+
+# A form's codec: how it is written, how it is read, and what gives its memory back, 0 for one that has none.
+var writers: i64[13];
+var readers: i64[13];
+var drops: i64[13];
+
+fn form(k, write, from, drop) {
+    writers[k] = write;
+    readers[k] = from;
+    drops[k] = drop;
+    return 0;
+}
+
+fn forms() {
+    form(0, &badal_atmospheric_state_to_json, &badal_atmospheric_state_from_json, 0);
+    form(1, &badal_lcl_to_json, &badal_lcl_from_json, 0);
+    form(2, &badal_cape_cin_to_json, &badal_cape_cin_from_json, 0);
+    form(3, &badal_cloud_field_to_json, &badal_cloud_field_from_json, &badal_cloud_field_drop);
+    form(4, &badal_cloud_coverage_map_to_json, &badal_cloud_coverage_map_from_json, &badal_cloud_coverage_map_drop);
+    form(5, &badal_wind_vector_field_to_json, &badal_wind_vector_field_from_json, &badal_wind_vector_field_drop);
+    form(6, &badal_precipitation_map_to_json, &badal_precipitation_map_from_json, &badal_precipitation_map_drop);
+    form(7, &badal_atmospheric_section_to_json, &badal_atmospheric_section_from_json, &badal_atmospheric_section_drop);
+    form(8, &badal_atmospheric_state_to_json, &badal_atmospheric_state_from_json, 0);
+    form(9, &badal_cloud_type_to_json, &badal_cloud_type_from_json, 0);
+    form(10, &badal_precipitation_type_to_json, &badal_precipitation_type_from_json, 0);
+    form(11, &badal_threat_level_to_json, &badal_threat_level_from_json, 0);
+    form(12, &badal_stability_class_to_json, &badal_stability_class_from_json, 0);
+    return 0;
+}
+
+# The document of each form to start from; after them, two lists of BADAL_LOG's.
+fn seed(k): cstring {
+    match k {
+        0 => {
+            return "{\"temperature_k\":288.15,\"pressure_pa\":101325.0,\"humidity_percent\":50.0,\"altitude_m\":-0.0}";
+        }
+        1 => { return " {\"pressure_pa\":8.6e4,\"temperature_k\":290.8,\"height_m\":1263} "; }
+        2 => { return "{\"cape\":687.8,\"cin\":0.0,\"lfc_pressure_pa\":85000.5,\"el_pressure_pa\":null}"; }
+        3 => {
+            return "{\"layers\":[{\"base_altitude_m\":2e3,\"top_altitude_m\":2500,\"coverage\":0.7,\"cloud_type\":3,"
+                + "\"optical_depth\":3.5},[1,2,0.5,255,1]]}";
+        }
+        4 => { return "{\"coverage\":[0.25,0.5,1,0],\"dimensions\":[2,2],\"origin\":[0.5,-1],\"spacing\":500.0}"; }
+        5 => {
+            return "{\"vectors\":[[1.0,0.1,0.0],[-1,2,3]],\"dimensions\":[2,1,1],\"origin\":[0,0,0],\"spacing_h\":100,"
+                + "\"spacing_v\":0,\"max_speed\":3.74}";
+        }
+        6 => {
+            return "{\"rates\":[2.5,2.5],\"dimensions\":[2,1],\"origin\":[0.5,0.0],\"spacing\":5e2,\"precip_type\":1,"
+                + "\"max_rate\":2.5}";
+        }
+        7 => {
+            return "{\"temperature\":[288.15,216.65],\"pressure\":[101325,22632.04],\"dimensions\":[1,2],"
+                + "\"horizontal_range\":[0,1e4],\"altitude_range\":[0,11000]}";
+        }
+        8 => { return "[300,101325,50,0]"; }
+        9 => { return "\"Cumulonimbus\""; }
+        10 => { return " {\"FreezingRain\" : null} "; }
+        11 => { return "\"\\u0048igh\""; }
+        12 => { return "\"Stable\""; }
+        13 => { return "debug,badal=warn,,05"; }
+        _ => { return ",badal,Off,badal=+3,badal="; }
+    }
+    return "";
+}
+
+# Fills `buf`, of `cap` bytes, with an input: seed k under up to four edits, or one time in eight random bytes. Returns
+# its length.
+fn input(buf, cap, k): i64 {
+    var n = 0;
+    if (below(8) == 0) {
+        n = below(40);
+        var i = 0;
+        while (i < n) {
+            store8(buf + i, below(256));
+            i = i + 1;
+        }
+        return n;
+    }
+    var s = seed(k);
+    n = strlen(s);
+    memcpy(buf, s, n);
+    var edits = below(5);
+    while (edits > 0) {
+        var at = below(n + 1);
+        var what = below(4);
+        var c = below(256);
+        if (below(4) > 0) { c = load8("{}[]:,\"\\0123456789.eE+-ntua= \t" + below(31)); }
+        if (what == 0 && at < n) { store8(buf + at, c); }
+        if (what == 1 && at < n) {
+            memmove(buf + at, buf + at + 1, n - at - 1);
+            n = n - 1;
+        }
+        if (what == 2 && n < cap) {
+            memmove(buf + at + 1, buf + at, n - at);
+            store8(buf + at, c);
+            n = n + 1;
+        }
+        if (what == 3 && below(4) == 0) { n = at; }
+        edits = edits - 1;
+    }
+    return n;
+}
+
+# 1 when the `n` bytes at `p` have a null, which is how an infinite f32 is written and not how one is read.
+fn has_null(p, n): i64 {
+    var i = 0;
+    while (i + 4 <= n) {
+        if (memeq(p + i, "null", 4) == 1) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Reads the `n` bytes at `p` as form k and, when they are read, writes the value to `out`. Returns the read's code.
+fn through(k, p, n, err: *BadalError, out: *BadalBuf): i64 {
+    var room: i64[32];
+    var before: i64[32];
+    memset(&room, 0, 8 * WORDS);
+    if (k >= RECORDS) { room[0] = 77; }
+    memcpy(&before, &room, 8 * WORDS);
+    var e = fncall4(readers[k], &room, p, n, err);
+    if (e != BADAL_ERR_NONE) {
+        expect(memeq(&room, &before, 8 * WORDS), "a refused document leaves the output as it was");
+        return e;
+    }
+    var value = &room;
+    if (k >= RECORDS) { value = room[0]; }
+    e = fncall2(writers[k], value, out);
+    if (drops[k] != 0) { fncall1(drops[k], &room); }
+    return e;
+}
+
+# BADAL_LOG's reader on the `n` bytes at `p`: a level or a refusal, which an empty item before or after does not change.
+fn round_log(p, n): i64 {
+    var level = _badal_log_list(p, n);
+    expect(level >= -1 && level <= SK_TRACE, "a level or a refusal");
+    var more[ROOM + 8];
+    store8(&more, 44);
+    memcpy(&more + 1, p, n);
+    store8(&more + 1 + n, 44);
+    expect(_badal_log_list(&more, n + 2) == level, "the same with commas around it");
+    if (level > 0) { logs = logs + 1; }
+    return 0;
+}
+
+# One input: read, written, read again and written again.
+fn round(k, p, n, starve): i64 {
+    var err: BadalError;
+    var first: BadalBuf;
+    var second: BadalBuf;
+    var live = fl_live_count();
+    badal_error_init(&err, 0);
+    badal_buf_init(&first, 0);
+    badal_buf_init(&second, 0);
+    if (starve >= 0) { fl_fail_after(starve); }
+    var e = through(k, p, n, &err, &first);
+    fl_fail_after(-1);
+    if (e == BADAL_ERR_NONE) {
+        read = read + 1;
+        expect(err.code == BADAL_ERR_NONE, "a document that is read gives no reason");
+        var again = through(k, first.ptr, first.len, 0, &second);
+        if (again == BADAL_ERR_NONE) {
+            var same = first.len == second.len && memeq(first.ptr, second.ptr, first.len) == 1;
+            expect(same, "written to the same bytes");
+        } else {
+            expect(drops[k] != 0 && has_null(first.ptr, first.len) == 1, "what is written is read");
+        }
+    } elif (starve >= 0 && e == BADAL_ERR_OUT_OF_MEMORY) {
+        short_of = short_of + 1;
+    } else {
+        expect(e == BADAL_ERR_DESERIALIZE && err.code == e, "a refusal is one of the document");
+        expect(starve >= 0 || err.msg.len > 0, "... and gives its reason");
+    }
+    badal_error_drop(&err);
+    badal_buf_drop(&first);
+    badal_buf_drop(&second);
+    expect(fl_live_count() == live, "no block is left behind");
+    return 0;
+}
+
+# Runs the rounds; a promise that was broken fails the harness.
+fn main(): i64 {
+    alloc_init();
+    fl_poison_enable();
+    forms();
+    var buf[ROOM];
+    var k = 0;
+    while (k < ROUNDS) {
+        var n = input(&buf, ROOM, k % FORMS);
+        var starve = -1;
+        if (below(4) == 0) { starve = below(12); }
+        round(k % FORMS, &buf, n, starve);
+        n = input(&buf, ROOM, FORMS + below(2));
+        round_log(&buf, n);
+        k = k + 1;
+    }
+    expect(read > ROUNDS / 10 && short_of > ROUNDS / 100 && logs > ROUNDS / 10, "every way through was taken");
+    expect(fl_poison_violations() == 0, "nothing was written outside a block or after its free");
+    print("fuzz: ", 6);
+    print_num(ROUNDS);
+    print(" documents, ", 12);
+    print_num(read);
+    print(" read, ", 7);
+    print_num(short_of);
+    print(" out of memory, ", 16);
+    print_num(bad);
+    println(" promises broken");
+    return bad > 0;
+}
+
+var r = main();
+sys_exit_group(r);

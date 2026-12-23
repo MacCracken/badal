@@ -1,0 +1,180 @@
+# precipitation.cyr — what falls, how hard, and how much of it gathers. The rates by cloud are rough
+# parameterizations.
+
+# What falls. Append-only, compared as integers.
+enum BadalPrecipitationType {
+    BADAL_PRECIPITATION_NONE = 0;
+    BADAL_PRECIPITATION_DRIZZLE = 1;
+    BADAL_PRECIPITATION_RAIN = 2;
+    BADAL_PRECIPITATION_SNOW = 3;
+    BADAL_PRECIPITATION_SLEET = 4;                       # ice pellets, or rain and snow mixed
+    BADAL_PRECIPITATION_FREEZING_RAIN = 5;
+    BADAL_PRECIPITATION_HAIL = 6;
+}
+
+# How hard it rains. Append-only, compared as integers.
+enum BadalIntensity {
+    BADAL_INTENSITY_NONE = 0;
+    BADAL_INTENSITY_LIGHT = 1;
+    BADAL_INTENSITY_MODERATE = 2;
+    BADAL_INTENSITY_HEAVY = 3;
+    BADAL_INTENSITY_VIOLENT = 4;
+}
+
+# How many there are of each.
+const _BADAL_PRECIPITATION_TYPES = 7;
+const _BADAL_INTENSITIES = 5;
+
+# The type's name for people ("Freezing Rain"), or "Unknown".
+#must_use
+#pure
+fn badal_precipitation_type_name(kind): cstring {
+    if (kind == BADAL_PRECIPITATION_FREEZING_RAIN) { return "Freezing Rain"; }
+    return _badal_precipitation_type_variant(kind);
+}
+
+# The type's name in JSON: Rust's variant.
+#must_use
+#pure
+fn _badal_precipitation_type_variant(kind): cstring {
+    match kind {
+        BADAL_PRECIPITATION_NONE => { return "None"; }
+        BADAL_PRECIPITATION_DRIZZLE => { return "Drizzle"; }
+        BADAL_PRECIPITATION_RAIN => { return "Rain"; }
+        BADAL_PRECIPITATION_SNOW => { return "Snow"; }
+        BADAL_PRECIPITATION_SLEET => { return "Sleet"; }
+        BADAL_PRECIPITATION_FREEZING_RAIN => { return "FreezingRain"; }
+        BADAL_PRECIPITATION_HAIL => { return "Hail"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The intensity's name, or "Unknown".
+#must_use
+#pure
+fn badal_intensity_name(intensity): cstring {
+    match intensity {
+        BADAL_INTENSITY_NONE => { return "None"; }
+        BADAL_INTENSITY_LIGHT => { return "Light"; }
+        BADAL_INTENSITY_MODERATE => { return "Moderate"; }
+        BADAL_INTENSITY_HEAVY => { return "Heavy"; }
+        BADAL_INTENSITY_VIOLENT => { return "Violent"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The intensity of a rain rate (mm/h): moderate from 2.5, heavy from 10 and violent from 50. WMO-No. 8. None for a NaN.
+#must_use
+fn badal_classify_intensity(rate_mm_hr: f64): i64 {
+    if (rate_mm_hr != rate_mm_hr || rate_mm_hr <= 0.0) { return BADAL_INTENSITY_NONE; }
+    if (rate_mm_hr < 2.5) { return BADAL_INTENSITY_LIGHT; }
+    if (rate_mm_hr < 10.0) { return BADAL_INTENSITY_MODERATE; }
+    if (rate_mm_hr < 50.0) { return BADAL_INTENSITY_HEAVY; }
+    return BADAL_INTENSITY_VIOLENT;
+}
+
+# A rain rate (mm/h) for a cloud and the CAPE (J/kg): 2 √(CAPE/100) up to 100 from a cumulonimbus, 1 + 0.003 CAPE up
+# to 10 from a nimbostratus, 0.3 from a stratus and none from the rest.
+#must_use
+fn badal_rain_rate(cloud_type, cape_j_kg: f64): f64 {
+    var cape: f64 = 0.0;
+    if (cape_j_kg > 0.0) { cape = cape_j_kg; }
+    var r: BadalTd;
+    _badal_td_set(&r, cape);
+    if (cloud_type == BADAL_CLOUD_CUMULONIMBUS) {
+        _badal_td_div_d(&r, &r, 25.0);                   # 2 √(c/100) = √(c/25)
+        _badal_td_sqrt(&r, &r);
+        _badal_td_clamp(&r, &r, 0.0, 100.0);
+        return _badal_td_round(&r);
+    }
+    if (cloud_type == BADAL_CLOUD_NIMBOSTRATUS) {
+        _badal_td_mul_d(&r, &r, 3.0);
+        _badal_td_div_d(&r, &r, 1000.0);
+        _badal_td_add_d(&r, &r, 1.0);
+        _badal_td_clamp(&r, &r, 0.0, 10.0);
+        return _badal_td_round(&r);
+    }
+    if (cloud_type == BADAL_CLOUD_STRATUS) { return 0.3; }
+    return 0.0;
+}
+
+# What falls from a cloud, for the surface temperature, the warmest wet bulb below the cloud (°C) and the CAPE (J/kg):
+# hail from a cumulonimbus over 2000 J/kg; snow up to a wet bulb of 0 °C and sleet up to 1.5; freezing rain on a
+# surface at or below 0 °C; then rain, or drizzle under 0.5 mm/h.
+#must_use
+fn badal_precipitation_type(cloud_type, surface_temp_c: f64, wet_bulb_c: f64, cape_j_kg: f64): i64 {
+    if (badal_cloud_type_produces_precipitation(cloud_type) == 0) { return BADAL_PRECIPITATION_NONE; }
+    var rate: f64 = badal_rain_rate(cloud_type, cape_j_kg);
+    if (rate <= 0.0) { return BADAL_PRECIPITATION_NONE; }
+    if (cape_j_kg > 2000.0 && cloud_type == BADAL_CLOUD_CUMULONIMBUS) { return BADAL_PRECIPITATION_HAIL; }
+    if (wet_bulb_c <= 0.0) { return BADAL_PRECIPITATION_SNOW; }
+    if (wet_bulb_c <= 1.5) { return BADAL_PRECIPITATION_SLEET; }
+    if (surface_temp_c <= 0.0) { return BADAL_PRECIPITATION_FREEZING_RAIN; }
+    if (rate < 0.5) { return BADAL_PRECIPITATION_DRIZZLE; }
+    return BADAL_PRECIPITATION_RAIN;
+}
+
+# How much rain gathers (mm) at a rate (mm/h) in a time (h). 0 for either at or below 0.
+#must_use
+fn badal_accumulation(rate_mm_hr: f64, duration_hours: f64): f64 {
+    if (rate_mm_hr <= 0.0 || duration_hours <= 0.0) { return 0.0; }
+    return rate_mm_hr * duration_hours;
+}
+
+# The depth of snow (cm) that so much water (mm) makes at a surface temperature (°C). 0 for none.
+#must_use
+fn badal_snow_accumulation(liquid_mm: f64, surface_temp_c: f64): f64 {
+    if (liquid_mm <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_set(&r, liquid_mm);
+    _badal_td_mul_d(&r, &r, badal_snow_liquid_ratio(surface_temp_c));
+    _badal_td_div_d(&r, &r, 10.0);
+    return _badal_td_round(&r);
+}
+
+# The ratio of snow to its water, by depth: 15 below -15 °C, 12 below -5 °C, and 8 above.
+#must_use
+fn badal_snow_liquid_ratio(surface_temp_c: f64): f64 {
+    if (surface_temp_c < -15.0) { return 15.0; }
+    if (surface_temp_c < -5.0) { return 12.0; }
+    return 8.0;
+}
+
+# The height of the freezing level (m) over a surface at a temperature (°C), at the standard gradient: T/0.0065. 0 at
+# or below 0 °C.
+#must_use
+fn badal_freezing_level(surface_temp_c: f64): f64 {
+    if (surface_temp_c <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_set(&r, surface_temp_c);
+    _badal_td_div(&r, &r, &_BADAL_TD_LAPSE_RATE);
+    return _badal_td_round(&r);
+}
+
+# ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Appends what falls as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER for a
+# kind there is none of, or BADAL_ERR_OUT_OF_MEMORY; on both `out` is as it was.
+fn badal_precipitation_type_to_json(value, out: *BadalBuf): i64 {
+    return _badal_json_write_variant(value, &_badal_precipitation_type_variant, _BADAL_PRECIPITATION_TYPES, out);
+}
+
+# Reads the `n` bytes at `p` as the JSON of one into the word at `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_precipitation_type_from_json(out, p, n, err: *BadalError): i64 {
+    return _badal_json_read_variant(out, p, n, err, &_badal_precipitation_type_variant, _BADAL_PRECIPITATION_TYPES);
+}
+
+# Appends an intensity as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER for
+# one there is none of, or BADAL_ERR_OUT_OF_MEMORY; on both `out` is as it was.
+fn badal_intensity_to_json(value, out: *BadalBuf): i64 {
+    return _badal_json_write_variant(value, &badal_intensity_name, _BADAL_INTENSITIES, out);
+}
+
+# Reads the `n` bytes at `p` as the JSON of one into the word at `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_intensity_from_json(out, p, n, err: *BadalError): i64 {
+    return _badal_json_read_variant(out, p, n, err, &badal_intensity_name, _BADAL_INTENSITIES);
+}

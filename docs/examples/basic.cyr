@@ -1,0 +1,63 @@
+# basic.cyr — the air at a height, its moisture, the wind and its stability: 1.1.1's examples/basic.rs.
+#
+#   cyrius build docs/examples/basic.cyr build/basic && ./build/basic
+#
+# It prints basic.expected.
+
+include "dist/badal.cyr"
+
+# Prints x with `places` decimals.
+fn say(x: f64, places): i64 {
+    var text[400];
+    return print(&text, fmt_float_fixed_buf(load64(&x), &text, places));
+}
+
+# Prints a C string.
+fn words(s: cstring): i64 { return print(s, strlen(s)); }
+
+# Prints the six lines.
+fn main(): i64 {
+    alloc_init();
+    var state: BadalAtmosphericState;
+    badal_atmospheric_state_at_altitude(&state, 2000.0);
+    words("At 2000m: T=");
+    say(state.temperature_k, 1);
+    words("K (");
+    say(badal_atmospheric_state_temperature_celsius(&state), 1);
+    words("°C), P=");
+    say(state.pressure_pa, 0);
+    words("Pa, ρ=");
+    say(badal_atmospheric_state_density(&state), 3);
+    println("kg/m³");
+
+    words("Saturation VP at 20°C: ");
+    say(badal_saturation_vapor_pressure(20.0), 0);
+    println(" Pa");
+
+    var dew: f64 = 0.0;
+    if (badal_dew_point(25.0, 60.0, &dew) == 0) { return 1; }
+    words("Dew point at 25°C/60%: ");
+    say(dew, 1);
+    words("°C → cloud base: ");
+    say(badal_cloud_base_altitude(25.0, dew), 0);
+    println("m");
+
+    words("Coriolis at 45°N: ");
+    say(badal_coriolis_parameter(0.7853981633974483), 6);
+    println(" s⁻¹");
+
+    words("Wind chill at -10°C/30km/h: ");
+    say(badal_wind_chill(-10.0, 30.0), 1);
+    println("°C");
+
+    words("15 m/s → Beaufort ");
+    print_num(badal_beaufort_scale(15.0));
+    println("");
+
+    words("Lapse 8°C/km saturated → ");
+    println(badal_stability_class_name(badal_classify_stability(0.008, 1)));
+    return 0;
+}
+
+var status = main();
+sys_exit_group(status);

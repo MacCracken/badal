@@ -1,0 +1,47 @@
+# integration.tcyr — the modules together: the crate's tests/integration.rs.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# rust tests/integration.rs: atmosphere_ideal_gas_consistency, cloud_base_from_state, stability_from_lapse
+# rust tests/integration.rs: beaufort_and_coriolis, end_to_end_weather_profile
+# rust tests/integration.rs: validated_constructor_rejects_invalid, validated_constructor_accepts_valid
+fn together() {
+    test_group("the modules together");
+    var s: BadalAtmosphericState;
+    var sea: BadalAtmosphericState;
+    badal_atmospheric_state_at_altitude(&s, 5000.0);
+    near(badal_atmospheric_state_density(&s) * BADAL_R_AIR * s.temperature_k, s.pressure_pa, 1.0,
+      "an ideal gas at 5 km");
+    badal_dew_point(25.0, 50.0, &out);
+    inside(badal_cloud_base_altitude(25.0, out), 500.0, 3000.0, "a cloud base from a humidity");
+    assert_eq(badal_classify_stability(0.012, 0), BADAL_STABILITY_UNSTABLE, "an unstable lapse rate");
+    var f: f64 = badal_coriolis_parameter(rad(45.0));
+    less(0.0, f, "the Coriolis parameter");
+    assert_eq(badal_beaufort_scale(25.0), 10, "a storm");
+    badal_atmospheric_state_at_altitude(&s, 3000.0);
+    inside(s.temperature_k, 200.0, 300.0, "the air at 3 km");
+    var celsius: f64 = badal_atmospheric_state_temperature_celsius(&s);
+    less(0.0, badal_saturation_vapor_pressure(celsius), "... what vapour it can hold");
+    badal_dew_point(celsius, 60.0, &out);
+    less(0.0, badal_cloud_base_altitude(celsius, out), "... how far up it condenses");
+    less(0.0, badal_geostrophic_wind_speed(0.01, badal_atmospheric_state_density(&s), f), "... and its wind");
+    assert_neq(badal_atmospheric_state_new(&s, 0.0, 101325.0, 50.0, 0.0, 0), 0, "0 K");
+    assert_neq(badal_atmospheric_state_new(&s, -10.0, 101325.0, 50.0, 0.0, 0), 0, "-10 K");
+    assert_neq(badal_atmospheric_state_new(&s, 288.15, -1.0, 50.0, 0.0, 0), 0, "a negative pressure");
+    assert_neq(badal_atmospheric_state_new(&s, 288.15, 101325.0, -1.0, 0.0, 0), 0, "a negative humidity");
+    assert_neq(badal_atmospheric_state_new(&s, 288.15, 101325.0, 101.0, 0.0, 0), 0, "one over 100");
+    assert_eq(badal_atmospheric_state_new(&s, 288.15, 101325.0, 50.0, 0.0, 0), 0, "sea level's numbers");
+    badal_atmospheric_state_sea_level(&sea);
+    assert_eq(badal_atmospheric_state_eq(&s, &sea), 1, "... are sea level");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    together();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

@@ -1,0 +1,130 @@
+# thermal.tcyr — heat and water between the ground and the air: the crate's tests of thermal.rs.
+
+include "tests/library.cyr"
+include "lib/ushma.cyr"
+include "src/thermal.cyr"
+include "tests/check.cyr"
+
+var state_room: f64[4];
+var state: *BadalAtmosphericState = 0;
+
+# The state of a temperature (K), a pressure (Pa) and a humidity (%).
+fn air(t: f64, p: f64, rh: f64): *BadalAtmosphericState {
+    state = &state_room;
+    assert_eq(badal_atmospheric_state_new(state, t, p, rh, 0.0, err), BADAL_ERR_NONE, "the air");
+    return state;
+}
+
+# rust src/thermal.rs: energy_balance_closed, energy_balance_partitioning, energy_balance_dry, energy_balance_moist
+# rust src/thermal.rs: energy_balance_negative_bowen_ratio
+fn balance() {
+    test_group("the surface's energy balance");
+    var b: BadalSurfaceEnergyBalance;
+    badal_surface_energy_balance(&b, 500.0, 0.1, 0.5);
+    same(b.residual, 0.0, "nothing is left over");
+    badal_surface_energy_balance(&b, 500.0, 0.1, 1.0);
+    assert(b.ground_heat_flux == 50.0 && b.sensible_heat_flux == 225.0 && b.latent_heat_flux == 225.0, "shares alike");
+    badal_surface_energy_balance(&b, 500.0, 0.1, 5.0);
+    less(b.latent_heat_flux, b.sensible_heat_flux, "a dry field heats the air");
+    badal_surface_energy_balance(&b, 500.0, 0.1, 0.2);
+    less(b.sensible_heat_flux, b.latent_heat_flux, "a wet one evaporates");
+    badal_surface_energy_balance(&b, 500.0, 0.1, -0.5);
+    assert(b.latent_heat_flux == 900.0 && b.sensible_heat_flux == -450.0 && b.residual == 0.0,
+      "an oasis cools the air");
+    badal_surface_energy_balance(&b, 500.0, 0.1, -1.0);
+    same(b.latent_heat_flux, 450.0, "no such split at -1: all of it evaporates");
+    badal_surface_energy_balance(&b, F64_NAN, 0.1, 0.5);
+    is_nan(b.residual, "a NaN is left over from a NaN");
+}
+
+# FAO-56, eq. 6, in kPa and °C, for 25 °C and half the vapour.
+fn fao(kpa: f64): f64 {
+    var es: f64 = badal_saturation_vapor_pressure(25.0) / 1000.0;
+    var slope: f64 = (es * BADAL_MAGNUS_A * BADAL_MAGNUS_B) / (268.5 * 268.5);
+    var gamma: f64 = 0.000665 * kpa;
+    return (0.408 * slope * 15.0 + gamma * (900.0 / 298.0) * 2.0 * 0.5 * es) / (slope + gamma * 1.68);
+}
+
+var warm: f64[4] = { 5.0, 15.0, 25.0, 35.0 };
+
+# rust src/thermal.rs: penman_monteith_typical, penman_monteith_uses_state_pressure, svp_slope_matches_fao_tetens_form
+# rust src/thermal.rs: penman_monteith_no_radiation, open_water_evaporation_typical, open_water_evaporation_saturated
+fn water() {
+    test_group("evapotranspiration");
+    var low: f64 = badal_penman_monteith_et0(air(298.15, 101325.0, 50.0), 15.0, 0.0, 2.0);
+    var high: f64 = badal_penman_monteith_et0(air(298.15, 81800.0, 50.0), 15.0, 0.0, 2.0);
+    inside(low, 2.0, 12.0, "a summer's day");
+    near(low, fao(101.325), 0.000000000001, "... by FAO-56, eq. 6");
+    near(high, fao(81.8), 0.000000000001, "... and at 1,800 m");
+    assert(high != low, "... where it is another");
+    assert(badal_penman_monteith_et0(air(288.15, 101325.0, 50.0), 0.0, 0.0, 0.0) >= 0.0, "never below 0");
+    var k = 0;
+    while (k < 4) {
+        var t: f64 = warm[k];
+        var bolton: f64 = badal_saturation_vapor_pressure(t) / 1000.0;
+        bolton = (bolton * BADAL_MAGNUS_A * BADAL_MAGNUS_B) / ((t + 243.5) * (t + 243.5));
+        var tetens: f64 = f64_exp((17.27 * t) / (t + 237.3));
+        tetens = (4098.0 * 0.6108 * tetens) / ((t + 237.3) * (t + 237.3));
+        near(bolton / tetens, 1.0, 0.01, "the vapour pressure's slope is within 1 % of FAO-56's");
+        k = k + 1;
+    }
+    inside(badal_open_water_evaporation(air(298.15, 101325.0, 50.0), 3.0), 2.0, 15.0, "open water");
+    same(badal_open_water_evaporation(air(298.15, 101325.0, 100.0), 5.0), 0.0, "... none into saturated air");
+}
+
+# rust src/thermal.rs: sensible_heat_positive_warm_surface, sensible_heat_negative_cold_surface, sensible_heat_calm_wind
+# rust src/thermal.rs: latent_heat_positive_moist_surface, latent_heat_zero_moisture, latent_heat_flux_vacuum_is_zero
+# rust src/thermal.rs: air_diffusivity_sea_level, atmospheric_htc_windy, atmospheric_htc_calm
+fn fluxes() {
+    test_group("fluxes into the air");
+    less(0.0, badal_sensible_heat_flux(300.0, 288.0, 5.0, 1.225), "a warm surface heats the air");
+    less(badal_sensible_heat_flux(280.0, 288.0, 5.0, 1.225), 0.0, "a cold one cools it");
+    same(badal_sensible_heat_flux(300.0, 288.0, 0.0, 1.225), 0.0, "neither without wind");
+    less(0.0, badal_latent_heat_flux(air(288.15, 101325.0, 50.0), 293.15, 3.0, 1.0), "a wet one evaporates");
+    same(badal_latent_heat_flux(air(288.15, 101325.0, 50.0), 293.15, 3.0, 0.0), 0.0, "a dry one does not");
+    same(badal_latent_heat_flux(air(288.15, 0.0, 50.0), 293.15, 3.0, 1.0), 0.0, "nor one in a vacuum");
+    inside(badal_air_thermal_diffusivity(1.225), 0.00001, 0.00005, "air's diffusivity");
+    same(badal_atmospheric_htc(10.0, 1.0), 43.7, "Jürges at 10 m/s");
+    same(badal_atmospheric_htc(0.0, 1.0), 5.0, "calm air");
+}
+
+# rust src/thermal.rs: ground_heat_flux_rejects_bad_inputs, ground_heat_flux_fourier_value, ground_heat_flux_downward
+# rust src/thermal.rs: radiative_cooling_positive, radiative_cooling_near_equilibrium
+fn ushmas() {
+    test_group("with ushma: the ground and the sky");
+    var m: UsMaterial;
+    var answer, refusal = us_material_preset(US_MATERIAL_CONCRETE, &m);
+    assert(answer == Ok, "concrete");
+    assert_eq(badal_ground_heat_flux(300.0, 285.0, 0.5, &m, &out, err), BADAL_ERR_NONE, "warm over cool ground");
+    near(out, (m.conductivity * 15.0) / 0.5, 0.000000001, "... Fourier's law, downward");
+    var q: f64 = out;
+    var bad = BADAL_ERR_INVALID_PARAMETER;
+    assert_eq(badal_ground_heat_flux(300.0, 285.0, -0.5, &m, &out, err), bad, "a negative depth");
+    assert_eq(badal_ground_heat_flux(300.0, 285.0, 0.0, &m, &out, err), bad, "none");
+    bad = BADAL_ERR_INVALID_TEMPERATURE;
+    assert_eq(badal_ground_heat_flux(F64_NAN, 285.0, 0.5, &m, &out, err), bad, "a NaN");
+    assert_eq(badal_ground_heat_flux(300.0, F64_POS_INF, 0.5, &m, &out, err), bad, "an infinity");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "it is written");
+    reads("invalid temperature: ground heat flux needs finite temperatures, got 300 K and inf K",
+      "... with the reason");
+    same(out, q, "... and nothing stored");
+    assert_eq(badal_radiative_cooling(300.0, 250.0, 0.95, &out, err), BADAL_ERR_NONE,
+      "a warm surface under a cold sky");
+    less(0.0, out, "... loses heat");
+    badal_radiative_cooling(288.0, 288.0, 0.95, &out, err);
+    same(out, 0.0, "nothing under a sky as warm");
+    assert_eq(badal_radiative_cooling(300.0, 250.0, 1.5, &out, err), BADAL_ERR_COMPUTATION, "an emissivity over 1");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    balance();
+    water();
+    fluxes();
+    ushmas();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

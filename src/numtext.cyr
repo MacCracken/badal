@@ -1,0 +1,11 @@
+# numtext.cyr — an f64 as text in badal's messages: Rust's `{}`, which 1.1.1's messages use and bayan has. JSON's
+# numbers are bayan's too (src/json.cyr).
+
+# The longest `{}` is 327 bytes, the negative smallest subnormal's. bayan asks for 330.
+const _BADAL_F64_TEXT = 336;
+
+# Rust's `{}` of x at `out`, which has room for _BADAL_F64_TEXT bytes: the shortest digits that read back as x, written
+# without an exponent. Returns the length.
+fn _badal_display(x: f64, out): i64 {
+    return bayan_f64_to_display(load64(&x), out);
+}

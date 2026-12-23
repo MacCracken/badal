@@ -1,0 +1,215 @@
+# atmosphere.tcyr — the standard atmosphere, the altitudes and the state of the air: the crate's tests of
+# atmosphere.rs.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# rust src/atmosphere.rs: sea_level_temperature, tropopause_temperature, above_tropopause_constant, sea_level_pressure
+# rust src/atmosphere.rs: pressure_decreases_with_altitude, pressure_above_tropopause, sea_level_density
+# rust src/atmosphere.rs: air_density_zero_temp, ideal_gas_law_holds, sea_level_density_matches_constant
+fn standard_air() {
+    test_group("the standard atmosphere");
+    near(badal_standard_temperature(0.0), 288.15, 0.01, "15 °C at sea level");
+    near(badal_standard_temperature(11000.0), 216.65, 0.01, "-56.5 °C at the tropopause");
+    near(badal_standard_temperature(15000.0), 216.65, 0.01, "... and above it");
+    near(badal_standard_pressure(0.0), 101325.0, 1.0, "1013.25 hPa at sea level");
+    less(badal_standard_pressure(5000.0), badal_standard_pressure(0.0), "less pressure at 5 km");
+    less(badal_standard_pressure(10000.0), badal_standard_pressure(5000.0), "... and at 10 km");
+    less(badal_standard_pressure(15000.0), badal_standard_pressure(11000.0), "... above the tropopause");
+    less(badal_standard_pressure(20000.0), badal_standard_pressure(15000.0), "... and into the stratosphere");
+    inside(badal_standard_pressure(20000.0), 4000.0, 7000.0, "some 5,500 Pa at 20 km");
+    near(badal_air_density(BADAL_SEA_LEVEL_PRESSURE, BADAL_SEA_LEVEL_TEMP), 1.225, 0.01, "1.225 kg/m³ at sea level");
+    same(badal_air_density(101325.0, 0.0), 0.0, "no density at 0 K");
+    same(badal_air_density(101325.0, -10.0), 0.0, "... or below it");
+    var rho: f64 = badal_air_density(badal_standard_pressure(5000.0), badal_standard_temperature(5000.0));
+    near(rho * BADAL_R_AIR * badal_standard_temperature(5000.0), badal_standard_pressure(5000.0), 1.0, "an ideal gas");
+    near(badal_standard_density(0.0), BADAL_SEA_LEVEL_DENSITY, 0.000001, "the density at sea level is the constant");
+}
+
+# US Standard Atmosphere 1976 layer bases (geopotential): the height, the temperature and the pressure.
+var us76: f64[24] = {
+    0.0, 288.15, 101325.0,
+    11000.0, 216.65, 22632.06,
+    20000.0, 216.65, 5474.889,
+    32000.0, 228.65, 868.0187,
+    47000.0, 270.65, 110.9063,
+    51000.0, 270.65, 66.93887,
+    71000.0, 214.65, 3.956420,
+    84852.0, 186.946, 0.3733836,
+};
+var heights: f64[18] = {
+    -2000.0, -1000.0, 0.0, 1500.0, 5000.0, 11000.0, 15000.0, 20000.0, 25000.0, 32000.0, 40000.0, 47000.0, 49000.0,
+    51000.0, 60000.0, 71000.0, 84852.0, 90000.0,
+};
+
+# rust src/atmosphere.rs: matches_us76_layer_bases, upper_stratosphere_values, layers_are_continuous_at_boundaries
+# rust src/atmosphere.rs: far_above_model_top_is_isothermal, nan_altitude_propagates
+fn every_layer() {
+    test_group("the layers of 1976");
+    var k = 0;
+    while (k < 8) {
+        var h: f64 = us76[3 * k];
+        var t: f64 = us76[3 * k + 1];
+        var p: f64 = us76[3 * k + 2];
+        near(badal_standard_temperature(h), t, 0.000000001, "a layer's temperature");
+        near(badal_standard_pressure(h) / p, 1.0, 0.00002, "... and its pressure");
+        if (k > 0) {
+            var under: f64 = badal_standard_pressure(h - 0.000001);
+            near(badal_standard_pressure(h + 0.000001) / under, 1.0, 0.000000001, "no jump of the pressure");
+            near(badal_standard_temperature(h - 0.000001), badal_standard_temperature(h + 0.000001), 0.000001,
+              "... or of the temperature");
+        }
+        k = k + 1;
+    }
+    near(badal_standard_density(32000.0), 0.013225, 0.000001, "the density at 32 km");
+    near(badal_standard_density(50000.0), 0.00097752, 0.00000002, "... and at 50 km");
+    near(badal_standard_temperature(25000.0), 221.65, 0.000000001, "25 km");
+    near(badal_standard_temperature(30000.0), 226.65, 0.000000001, "30 km");
+    near(badal_standard_temperature(40000.0), 251.05, 0.000000001, "40 km");
+    near(badal_standard_temperature(60000.0), 245.45, 0.000000001, "60 km");
+    var up: f64 = badal_geopotential_altitude(30000.0);
+    near(badal_standard_temperature(up), 226.509, 0.001, "the table's line of 30 km geometric");
+    near(badal_standard_pressure(up), 1197.0, 0.5, "... and its pressure");
+    near(badal_standard_temperature(1000000.0), 186.946, 0.000000001, "isothermal far above the top");
+    var rare: f64 = badal_standard_density(1000000.0);
+    assert(rare >= 0.0 && rare < 0.000000000000000000000000000001, "... with next to no air");
+    is_nan(badal_standard_temperature(F64_NAN), "a NaN gives a NaN temperature");
+    is_nan(badal_standard_pressure(F64_NAN), "... pressure");
+    is_nan(badal_standard_density(F64_NAN), "... density");
+    is_nan(badal_pressure_altitude(F64_NAN), "... and pressure altitude");
+}
+
+# rust src/atmosphere.rs: pressure_altitude_sea_level, pressure_altitude_roundtrip_troposphere
+# rust src/atmosphere.rs: pressure_altitude_roundtrip_stratosphere, density_altitude_standard_conditions
+# rust src/atmosphere.rs: density_altitude_hot_day, density_altitude_cold_day, density_altitude_hot_day_exact_value
+# rust src/atmosphere.rs: density_altitude_equals_pressure_altitude_at_isa, density_altitude_invalid_inputs
+# rust src/atmosphere.rs: pressure_altitude_inverts_every_layer
+fn altitudes() {
+    test_group("pressure and density altitude");
+    near(badal_pressure_altitude(BADAL_SEA_LEVEL_PRESSURE), 0.0, 10.0, "sea level");
+    var k = 0;
+    while (k < 18) {
+        var h: f64 = heights[k];
+        var p: f64 = badal_standard_pressure(h);
+        near(badal_pressure_altitude(p), h, 0.000001, "the pressure altitude inverts the atmosphere");
+        near(badal_density_altitude(p, badal_standard_temperature(h)), h, 0.000001, "... and the density altitude");
+        k = k + 1;
+    }
+    near(badal_density_altitude(BADAL_SEA_LEVEL_PRESSURE, BADAL_SEA_LEVEL_TEMP), 0.0, 50.0, "standard air is at 0 m");
+    var hot: f64 = badal_density_altitude(BADAL_SEA_LEVEL_PRESSURE, 310.0);
+    near(hot, 754.5, 0.5, "a hot day is higher, by 754.5 m");
+    near(badal_standard_density(hot), badal_air_density(BADAL_SEA_LEVEL_PRESSURE, 310.0), 0.000000001,
+      "... where the standard air is as thin");
+    less(badal_density_altitude(BADAL_SEA_LEVEL_PRESSURE, 260.0), 0.0, "a cold day is lower");
+    same(badal_density_altitude(0.0, 288.15), 0.0, "no pressure");
+    same(badal_density_altitude(101325.0, 0.0), 0.0, "no temperature");
+    is_nan(badal_density_altitude(F64_NAN, 288.15), "a NaN");
+}
+
+var z: f64[5] = { -5000.0, 0.0, 11019.068, 50000.0, 86000.0 };
+
+# rust src/atmosphere.rs: geometric_geopotential_known_values
+fn geopotential() {
+    test_group("geometric and geopotential altitude");
+    near(badal_geopotential_altitude(86000.0), 84852.046, 0.001, "86 km is the model's top");
+    near(badal_geometric_altitude(11000.0), 11019.068, 0.001, "the tropopause");
+    same(badal_geopotential_altitude(0.0), 0.0, "sea level");
+    var k = 0;
+    while (k < 5) {
+        near(badal_geometric_altitude(badal_geopotential_altitude(z[k])), z[k], 0.0001, "there and back");
+        k = k + 1;
+    }
+    is_nan(badal_geopotential_altitude(-BADAL_EARTH_RADIUS), "the centre of the Earth has none");
+    is_nan(badal_geometric_altitude(BADAL_EARTH_RADIUS), "nor has the potential of infinity");
+}
+
+# rust src/atmosphere.rs: virtual_temp_dry_air, virtual_temp_moist_air, potential_temp_at_1000hpa
+# rust src/atmosphere.rs: potential_temp_at_500hpa, potential_temp_increases_with_lower_pressure
+fn temperatures() {
+    test_group("virtual and potential temperature");
+    same(badal_virtual_temperature(288.15, 0.0), 288.15, "dry air's virtual temperature is its own");
+    near(badal_virtual_temperature(288.15, 0.01), 289.90, 0.1, "moist air's is higher");
+    near(badal_potential_temperature(288.15, 100000.0), 288.15, 0.1, "at 1000 hPa θ is T");
+    less(300.0, badal_potential_temperature(250.0, 50000.0), "at 500 hPa it is far higher");
+    less(badal_potential_temperature(250.0, 80000.0), badal_potential_temperature(250.0, 50000.0), "... the higher up");
+}
+
+# Asserts that a state is refused with a code.
+fn refused(t: f64, p: f64, rh: f64, h: f64, code, what: cstring) {
+    var s: BadalAtmosphericState;
+    memset(&s, 0, sizeof(BadalAtmosphericState));
+    assert_eq(badal_atmospheric_state_new(&s, t, p, rh, h, err), code, what);
+    assert(s.temperature_k == 0.0 && s.pressure_pa == 0.0, "... with the state as it was");
+}
+
+# rust src/atmosphere.rs: atmospheric_state_sea_level, atmospheric_state_at_altitude
+# rust src/atmosphere.rs: new_rejects_zero_temp, new_rejects_negative_pressure, new_rejects_invalid_humidity
+# rust src/atmosphere.rs: new_accepts_valid, new_accepts_boundary_values, temperature_celsius_conversion
+# rust src/atmosphere.rs: new_rejects_non_finite
+fn states() {
+    test_group("the state of the air");
+    var s: BadalAtmosphericState;
+    var sea: BadalAtmosphericState;
+    badal_atmospheric_state_sea_level(&sea);
+    near(badal_atmospheric_state_temperature_k(&sea), 288.15, 0.01, "sea level: the temperature");
+    near(badal_atmospheric_state_pressure_pa(&sea), 101325.0, 1.0, "... the pressure");
+    same(badal_atmospheric_state_humidity_percent(&sea), 50.0, "... half the vapour it can hold");
+    same(badal_atmospheric_state_altitude_m(&sea), 0.0, "... at 0 m");
+    near(badal_atmospheric_state_density(&sea), 1.225, 0.01, "... the density");
+    near(badal_atmospheric_state_temperature_celsius(&sea), 15.0, 0.01, "... 15 °C");
+    badal_atmospheric_state_at_altitude(&s, 5000.0);
+    less(badal_atmospheric_state_temperature_k(&s), 288.15, "colder at 5 km");
+    less(badal_atmospheric_state_pressure_pa(&s), 101325.0, "... with less pressure");
+    assert_eq(badal_atmospheric_state_eq(&s, &sea), 0, "... and not the same state");
+    assert_eq(badal_atmospheric_state_new(&s, 288.15, 101325.0, 50.0, 0.0, 0), BADAL_ERR_NONE,
+      "a state by its numbers");
+    assert_eq(badal_atmospheric_state_eq(&s, &sea), 1, "... is sea level's");
+    assert_eq(badal_atmospheric_state_new(&s, 0.01, 0.0, 0.0, -500.0, 0), BADAL_ERR_NONE, "the least of each");
+    assert_eq(badal_atmospheric_state_new(&s, 288.15, 101325.0, 100.0, 0.0, 0), BADAL_ERR_NONE, "full of vapour");
+    refused(0.0, 101325.0, 50.0, 0.0, BADAL_ERR_INVALID_TEMPERATURE, "0 K");
+    refused(-10.0, 101325.0, 50.0, 0.0, BADAL_ERR_INVALID_TEMPERATURE, "below 0 K");
+    refused(288.15, -1.0, 50.0, 0.0, BADAL_ERR_INVALID_PRESSURE, "a negative pressure");
+    refused(288.15, 101325.0, -1.0, 0.0, BADAL_ERR_INVALID_HUMIDITY, "a negative humidity");
+    refused(288.15, 101325.0, 101.0, 0.0, BADAL_ERR_INVALID_HUMIDITY, "a humidity over 100");
+    refused(F64_NAN, 101325.0, 50.0, 0.0, BADAL_ERR_INVALID_TEMPERATURE, "a NaN temperature");
+    refused(F64_POS_INF, 101325.0, 50.0, 0.0, BADAL_ERR_INVALID_TEMPERATURE, "an infinite one");
+    refused(288.15, F64_NAN, 50.0, 0.0, BADAL_ERR_INVALID_PRESSURE, "a NaN pressure");
+    refused(288.15, F64_POS_INF, 50.0, 0.0, BADAL_ERR_INVALID_PRESSURE, "an infinite one");
+    refused(288.15, 101325.0, F64_NAN, 0.0, BADAL_ERR_INVALID_HUMIDITY, "a NaN humidity");
+    refused(288.15, 101325.0, 50.0, F64_NAN, BADAL_ERR_INVALID_ALTITUDE, "a NaN altitude");
+    refused(288.15, 101325.0, 50.0, F64_NEG_INFINITY, BADAL_ERR_INVALID_ALTITUDE, "an infinite one");
+}
+
+# rust src/atmosphere.rs: atmospheric_state_serde_roundtrip, deserialize_validates
+fn json() {
+    test_group("the state as JSON");
+    var s: BadalAtmosphericState;
+    var sea: BadalAtmosphericState;
+    badal_atmospheric_state_sea_level(&sea);
+    assert_eq(badal_atmospheric_state_to_json(&sea, text), BADAL_ERR_NONE, "it is written");
+    assert_eq(badal_atmospheric_state_from_json(&s, text.ptr, text.len, 0), BADAL_ERR_NONE, "... and read back");
+    assert_eq(badal_atmospheric_state_eq(&s, &sea), 1, "... the same");
+    reads("{\"temperature_k\":288.15,\"pressure_pa\":101325.0,\"humidity_percent\":50.0,\"altitude_m\":0.0}",
+      "... as serde_json writes it");
+    var bad = "{\"temperature_k\":-5.0,\"pressure_pa\":101325.0,\"humidity_percent\":50.0,\"altitude_m\":0.0}";
+    assert_eq(badal_atmospheric_state_from_json(&s, bad, strlen(bad), err), BADAL_ERR_DESERIALIZE, "-5 K is refused");
+    assert_eq(badal_atmospheric_state_eq(&s, &sea), 1, "... with the state as it was");
+    bad = "{\"temperature_k\":288.15,\"pressure_pa\":101325.0,\"humidity_percent\":150.0,\"altitude_m\":0.0}";
+    assert_eq(badal_atmospheric_state_from_json(&s, bad, strlen(bad), err), BADAL_ERR_DESERIALIZE, "and 150 %");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    standard_air();
+    every_layer();
+    altitudes();
+    geopotential();
+    temperatures();
+    states();
+    json();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

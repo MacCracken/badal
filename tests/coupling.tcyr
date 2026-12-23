@@ -1,0 +1,282 @@
+# coupling.tcyr — the weather on pravash's grids: the crate's tests of coupling.rs.
+
+include "tests/library.cyr"
+include "lib/pravash.cyr"
+include "src/coupling.cyr"
+include "tests/check.cyr"
+
+var flow_room: BadalAtmoFlowConfig[1];
+var pv_room: PvGridConfig[1];
+var grid_room: PvFluidGrid[1];
+var sea_room: BadalAtmosphericState[1];
+var flow: *BadalAtmoFlowConfig = 0;
+var cfg: *PvGridConfig = 0;
+var grid: *PvFluidGrid = 0;
+var sea: *BadalAtmosphericState = 0;
+
+# Cell i of a list, by where its cells are.
+fn cell(cells, i): f64 {
+    var x: f64 = load64(cells + 8 * i);
+    return x;
+}
+fn put(cells, i, x: f64) {
+    store64(cells + 8 * i, load64(&x));
+    return 0;
+}
+fn fill(cells, n, x: f64) {
+    while (n > 0) { n = n - 1; put(cells, n, x); }
+    return 0;
+}
+
+# A level plane of 8 by 8 cells of 1 km, with one wind.
+fn plane(u: f64, v: f64) {
+    var answer, refusal = PvFluidGrid_new(8, 8, 1000.0, grid);
+    assert(answer == Ok, "a level grid");
+    fill(grid.vx.data, 64, u);
+    fill(grid.vy.data, 64, v);
+    return 0;
+}
+
+# The greatest speed on the grid.
+fn fastest(): f64 {
+    var most: f64 = 0.0;
+    var i = 0;
+    while (i < grid.vx.len) {
+        var v: f64 = badal_wind_speed(cell(grid.vx.data, i), cell(grid.vy.data, i));
+        if (v > most) { most = v; }
+        i = i + 1;
+    }
+    return most;
+}
+
+# rust src/coupling.rs: grid_config_creates_valid, grid_config_buoyancy_is_boussinesq
+# rust src/coupling.rs: horizontal_grid_config_has_no_buoyancy, atmospheric_grid_creates_valid
+# rust src/coupling.rs: atmospheric_grid_too_small_errors
+fn settings() {
+    test_group("settings and grids");
+    badal_grid_config(cfg, sea, flow);
+    assert(cfg.dt == 1.0 && cfg.use_multigrid == 1 && cfg.use_bfecc == 1, "a slice's settings");
+    var theta: f64 = badal_potential_temperature(288.15, 101325.0);
+    near(theta, 287.07, 0.01, "θ at sea level");
+    near(cfg.buoyancy_alpha, BADAL_G / theta, 0.000000000000001, "buoyancy is g/θ");
+    assert(cfg.buoyancy_alpha > 0.0 && cfg.ambient_density == 0.0, "... so that warm air rises");
+    badal_horizontal_grid_config(cfg, flow);
+    assert(cfg.buoyancy_alpha == 0.0 && cfg.dt == 1.0 && cfg.use_multigrid == 1, "a plane's have none");
+    assert_eq(badal_atmospheric_grid(grid, 16, 16, flow, err), BADAL_ERR_NONE, "a slice of the air");
+    assert(grid.nx == 16 && grid.ny == 16 && grid.density.len == 256, "... of 16 by 16 cells");
+    var warm = 0;
+    var i = 0;
+    while (i < 256) {
+        if ((cell(grid.density.data, i) == 0.0) == 0) { warm = warm + 1; }
+        i = i + 1;
+    }
+    assert(warm == 0 && fastest() == 0.0, "... at rest and no warmer than its surroundings");
+    PvFluidGrid_drop(grid);
+    assert_eq(badal_atmospheric_grid(grid, 2, 2, flow, err), BADAL_ERR_COMPUTATION, "2 by 2 cells are too few");
+}
+
+# Steps a slice of n by n cells, warmer by `more` K from cell (x0, y0) up to (x1, y1), and leaves it in `grid`.
+fn bubble(n, more: f64, x0, x1, y0, y1, steps) {
+    badal_atmospheric_grid(grid, n, n, flow, err);
+    badal_grid_config(cfg, sea, flow);
+    var y = y0;
+    while (y < y1) {
+        var x = x0;
+        while (x < x1) { put(grid.density.data, y * n + x, more); x = x + 1; }
+        y = y + 1;
+    }
+    var refused = 0;
+    while (steps > 0) {
+        var answer, refusal = PvFluidGrid_step(grid, cfg);
+        if (answer == Err) { refused = refused + 1; }
+        steps = steps - 1;
+    }
+    assert_eq(refused, 0, "pravash takes every step");
+    return 0;
+}
+
+# How high the warm air of a slice of n cells a side is on the mean (cells).
+fn height(n): f64 {
+    var m: f64 = 0.0;
+    var up: f64 = 0.0;
+    var i = 0;
+    while (i < n * n) {
+        var d: f64 = cell(grid.density.data, i);
+        if (d > 0.0) {
+            m = m + d;
+            up = up + d * f64_from(i / n);
+        }
+        i = i + 1;
+    }
+    return up / m;
+}
+
+# rust src/coupling.rs: cold_bubble_sinks, warm_bubble_ascends, isa_slice_stays_at_rest, warm_bubble_rises
+fn bubbles() {
+    test_group("convection");
+    bubble(16, -2.0, 6, 10, 8, 11, 10);
+    less(cell(grid.vy.data, 9 * 16 + 8), -0.1, "cold air sinks");
+    PvFluidGrid_drop(grid);
+    bubble(16, 2.0, 6, 10, 5, 8, 10);
+    less(0.1, cell(grid.vy.data, 6 * 16 + 8), "warm air rises");
+    PvFluidGrid_drop(grid);
+    bubble(16, 0.0, 0, 0, 0, 0, 20);
+    less(fastest(), 0.000000000001, "air at rest stays at rest");
+    PvFluidGrid_drop(grid);
+    flow.dt = 10.0;
+    bubble(32, 2.0, 14, 18, 6, 10, 0);
+    var start: f64 = height(32);
+    PvFluidGrid_drop(grid);
+    bubble(32, 2.0, 14, 18, 6, 10, 60);
+    less(start + 2.0, height(32), "a thermal climbs over 2 cells in 10 minutes");
+    PvFluidGrid_drop(grid);
+    flow.dt = 1.0;
+}
+
+# rust src/coupling.rs: coriolis_deflects_velocity, coriolis_conserves_speed_and_rotates_by_f_dt
+# rust src/coupling.rs: coriolis_southern_hemisphere_deflects_left
+fn coriolis() {
+    test_group("the Coriolis force");
+    plane(10.0, 0.0);
+    badal_apply_coriolis(grid, rad(45.0), 1.0);
+    less(cell(grid.vy.data, 0), 0.0, "to the right in the north");
+    PvFluidGrid_drop(grid);
+    plane(10.0, 0.0);
+    badal_apply_coriolis(grid, rad(-45.0), 1.0);
+    less(0.0, cell(grid.vy.data, 0), "to the left in the south");
+    PvFluidGrid_drop(grid);
+    plane(10.0, 0.0);
+    var hour = 0;
+    while (hour < 24) {
+        badal_apply_coriolis(grid, rad(45.0), 3600.0);
+        hour = hour + 1;
+    }
+    var u: f64 = cell(grid.vx.data, 0);
+    var v: f64 = cell(grid.vy.data, 0);
+    near(badal_wind_speed(u, v), 10.0, 0.000000000001, "a day of it keeps the speed");
+    var turned: f64 = badal_coriolis_parameter(rad(45.0)) * 86400.0;
+    near(u, 10.0 * f64_cos(turned), 0.00000000001, "... and turns the wind by f t");
+    near(v, -10.0 * f64_sin(turned), 0.00000000001, "... clockwise");
+    PvFluidGrid_drop(grid);
+}
+
+var pa: f64[64];
+var wrong: f64[4] = { 0.0, -1.0, 0.0, 0.0 };
+
+# rust src/coupling.rs: pressure_gradient_rejects_bad_density, pressure_gradient_magnitude
+# rust src/coupling.rs: pressure_gradient_accelerates_flow, pressure_gradient_wrong_size_errors
+fn gradients() {
+    test_group("the pressure's gradient");
+    plane(0.0, 0.0);
+    var i = 0;
+    while (i < 64) {
+        pa[i] = 101325.0 - f64_from(i % 8) * 100.0;
+        i = i + 1;
+    }
+    wrong[2] = F64_NAN;
+    wrong[3] = F64_POS_INF;
+    i = 0;
+    while (i < 4) {
+        assert_eq(badal_apply_pressure_gradient(grid, &pa, 64, wrong[i], 1.0, err), BADAL_ERR_INVALID_PARAMETER,
+          "a density that is none");
+        i = i + 1;
+    }
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 10, 1.225, 1.0, err), BADAL_ERR_COMPUTATION,
+      "a field too small");
+    same(fastest(), 0.0, "... each leaves the wind as it was");
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 64, 1.225, 1.0, err), BADAL_ERR_NONE, "1 hPa a cell");
+    near(cell(grid.vx.data, 36), 0.1 / 1.225, 0.000000000001, "... pushes by ΔP/(ρ Δx)");
+    less(0.0, cell(grid.vx.data, 36), "... from high to low");
+    same(cell(grid.vx.data, 0), 0.0, "... inside the edge");
+    PvFluidGrid_drop(grid);
+}
+
+var rain: f64[16];
+
+# rust src/coupling.rs: flood_from_rainfall_creates_valid, flood_wrong_size_errors, flood_rejects_bad_duration
+# rust src/coupling.rs: add_rainfall_rejects_negative_timestep, add_rainfall_on_dry_raised_ground
+# rust src/coupling.rs: add_rainfall_accumulates
+fn floods() {
+    test_group("rain and floods");
+    var w: PvShallowWater;
+    var i = 0;
+    while (i < 16) { rain[i] = 10.0; i = i + 1; }
+    assert_eq(badal_flood_from_rainfall(&w, 4, 4, 100.0, &rain, 16, 2.0, err), BADAL_ERR_NONE, "10 mm/h for 2 h");
+    same(cell(w.height.data, 0), 0.02, "... is 2 cm");
+    PvShallowWater_drop(&w);
+    assert_eq(badal_flood_from_rainfall(&w, 4, 4, 100.0, &rain, 10, 1.0, err), BADAL_ERR_COMPUTATION, "too few rates");
+    var bad = BADAL_ERR_INVALID_PARAMETER;
+    assert_eq(badal_flood_from_rainfall(&w, 4, 4, 100.0, &rain, 16, -1.0, err), bad, "a negative time");
+    assert_eq(badal_flood_from_rainfall(&w, 4, 4, 100.0, &rain, 16, F64_NAN, err), bad, "a NaN");
+    assert_eq(badal_flood_from_rainfall(&w, 4, 4, 100.0, &rain, 16, F64_POS_INF, err), bad, "an endless one");
+    assert_eq(badal_flood_from_rainfall(&w, 0x7FFFFFFFFFFFFFFF, 2, 100.0, &rain, 16, 1.0, err), BADAL_ERR_COMPUTATION,
+      "too large a grid");
+    var answer, refusal = PvShallowWater_new(4, 4, 100.0, 0.0, &w);
+    assert(answer == Ok, "a dry plain");
+    i = 0;
+    while (i < 16) { rain[i] = 5.0; i = i + 1; }
+    badal_add_rainfall(&w, &rain, 16, 1.0, err);
+    same(cell(w.height.data, 0), 0.005, "5 mm/h for 1 h");
+    assert_eq(badal_add_rainfall(&w, &rain, 16, -2.0, err), bad, "a negative step is refused");
+    same(cell(w.height.data, 0), 0.005, "... and takes no water away");
+    badal_add_rainfall(&w, &rain, 16, 1.0, err);
+    same(cell(w.height.data, 0), 0.01, "another hour");
+    fill(w.height.data, 16, 0.0);
+    fill(w.ground.data, 16, 0.5);
+    badal_add_rainfall(&w, &rain, 16, 2.0, err);
+    same(cell(w.height.data, 0), 0.51, "rain on dry ground lies on it");
+    PvShallowWater_drop(&w);
+}
+
+# rust src/coupling.rs: extract_wind_vectors_matches_components, extract_wind_field_returns_correct_size
+# rust src/coupling.rs: extract_wind_speed_direction_works
+fn winds() {
+    test_group("the winds of a grid");
+    var a: BadalBuf;
+    var b: BadalBuf;
+    badal_buf_init(&a, 0);
+    badal_buf_init(&b, 0);
+    plane(3.0, -4.0);
+    assert_eq(badal_extract_wind_vectors(grid, &a), BADAL_ERR_NONE, "as vectors");
+    var bad = 0;
+    var i = 0;
+    while (i < 64) {
+        if ((cell(a.ptr, 2 * i) == 3.0 && cell(a.ptr, 2 * i + 1) == -4.0) == 0) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert(a.len == 64 && bad == 0, "... each the wind of its cell");
+    PvFluidGrid_drop(grid);
+    plane(5.0, 0.0);
+    a.len = 0;
+    badal_buf_drop(&a);
+    assert_eq(badal_extract_wind_field(grid, &a, &b), BADAL_ERR_NONE, "as components");
+    assert(a.len == 64 && b.len == 64 && memeq(a.ptr, grid.vx.data, 512) == 1, "... each of all cells");
+    assert_eq(badal_extract_wind_speed_direction(grid, &a, &b), BADAL_ERR_NONE, "as speeds and directions");
+    var speed: f64 = load64(a.ptr);
+    var from: f64 = load64(b.ptr);
+    assert(speed == 5.0 && from == 270.0, "... a westerly of 5 m/s");
+    PvFluidGrid_drop(grid);
+    badal_buf_drop(&a);
+    badal_buf_drop(&b);
+}
+
+fn main(): i64 {
+    begin();
+    flow = &flow_room;
+    cfg = &pv_room;
+    grid = &grid_room;
+    sea = &sea_room;
+    badal_atmo_flow_config_default(flow);
+    badal_atmospheric_state_sea_level(sea);
+    var live = fl_live_count();
+    settings();
+    bubbles();
+    coriolis();
+    gradients();
+    floods();
+    winds();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

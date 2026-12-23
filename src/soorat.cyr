@@ -1,0 +1,942 @@
+# soorat.cyr — the air as soorat draws it: clouds, winds, rain and slices of the atmosphere, in f32s.
+# spec: integration/soorat.rs
+#
+# These records own memory. `_init` and `_clone` make a new one and free nothing; every other function takes one so
+# made. A function that fills a record replaces what it held; when its grid is too large the record is left empty, with
+# dimensions of 0, and the function returns BADAL_ERR_OUT_OF_MEMORY. `_drop` frees what a record holds. A program may
+# read a list's `ptr` and `len`; what its elements are is said beside it.
+
+# ── what the records share ──────────────────────────────────────────────────────────────────────────────────────────
+
+# A record is its lists, then its i64s, then its f32s. Its shape is how many it has of each, and the bytes of an element
+# of each list.
+enum _BadalView {
+    _BADAL_VIEW_LISTS = 0;
+    _BADAL_VIEW_FIRST = 1;
+    _BADAL_VIEW_SECOND = 2;
+    _BADAL_VIEW_INTS = 3;
+    _BADAL_VIEW_F32S = 4;
+}
+var _BADAL_VIEW_CLOUDS: i64[5] = { 1, 24, 0, 0, 0 };
+var _BADAL_VIEW_COVERAGE: i64[5] = { 1, 4, 0, 2, 3 };
+var _BADAL_VIEW_WIND: i64[5] = { 1, 12, 0, 3, 6 };
+var _BADAL_VIEW_RAIN: i64[5] = { 1, 4, 0, 3, 4 };
+var _BADAL_VIEW_SECTION: i64[5] = { 2, 4, 4, 2, 4 };
+
+# List k of a record.
+#must_use
+fn _badal_view_list(view, k): *BadalBuf { return view + k * sizeof(BadalBuf); }
+
+# Makes a record of a shape a new one, its lists empty and its numbers 0, whose memory comes from the Allocator `owner`.
+fn _badal_view_init(view, shape, owner): i64 {
+    var lists = load64(shape + 8 * _BADAL_VIEW_LISTS);
+    var numbers = 8 * load64(shape + 8 * _BADAL_VIEW_INTS) + 4 * load64(shape + 8 * _BADAL_VIEW_F32S);
+    memset(view, 0, lists * sizeof(BadalBuf) + numbers);
+    var k = 0;
+    while (k < lists) {
+        badal_buf_init(_badal_view_list(view, k), owner);
+        k = k + 1;
+    }
+    return BADAL_ERR_NONE;
+}
+
+# Frees a record's lists and makes it a new one of the same owner.
+fn _badal_view_drop(view, shape): i64 {
+    var first: *BadalBuf = _badal_view_list(view, 0);
+    var owner = first.owner;
+    var k = 0;
+    while (k < load64(shape + 8 * _BADAL_VIEW_LISTS)) {
+        badal_buf_drop(_badal_view_list(view, k));
+        k = k + 1;
+    }
+    return _badal_view_init(view, shape, owner);
+}
+
+# Makes `dst`, a new record, a copy of `src` with memory of its own from the same owner. BADAL_ERR_OUT_OF_MEMORY leaves
+# it a new one.
+fn _badal_view_clone(dst, src, shape): i64 {
+    var lists = load64(shape + 8 * _BADAL_VIEW_LISTS);
+    var first: *BadalBuf = _badal_view_list(src, 0);
+    _badal_view_init(dst, shape, first.owner);
+    var k = 0;
+    while (k < lists) {
+        var from: *BadalBuf = _badal_view_list(src, k);
+        if (_badal_buf_append(_badal_view_list(dst, k), from.ptr, from.len,
+            load64(shape + 8 * (_BADAL_VIEW_FIRST + k))) != BADAL_ERR_NONE) {
+            _badal_view_drop(dst, shape);
+            return BADAL_ERR_OUT_OF_MEMORY;
+        }
+        k = k + 1;
+    }
+    var lead = lists * sizeof(BadalBuf);
+    memcpy(dst + lead, src + lead, 8 * load64(shape + 8 * _BADAL_VIEW_INTS) + 4 * load64(shape + 8 * _BADAL_VIEW_F32S));
+    return BADAL_ERR_NONE;
+}
+
+# 1 when the `n` f32s at p and at q are equal one by one: a NaN equals nothing, and -0 is 0.
+#must_use
+fn _badal_same_f32s(p, q, n): i64 {
+    var k = 0;
+    while (k < n) {
+        var x: f32 = load32(p + 4 * k);
+        var y: f32 = load32(q + 4 * k);
+        if ((x == y) == 0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# 1 when two records are equal field by field, as Rust's `==` has it. A cloud layer's type is compared as the two f32s
+# of its word, which for a u8 comes to the same.
+#must_use
+fn _badal_view_eq(a, b, shape): i64 {
+    var lists = load64(shape + 8 * _BADAL_VIEW_LISTS);
+    var k = 0;
+    while (k < lists) {
+        var p: *BadalBuf = _badal_view_list(a, k);
+        var q: *BadalBuf = _badal_view_list(b, k);
+        if (p.len != q.len) { return 0; }
+        if (_badal_same_f32s(p.ptr, q.ptr, p.len * load64(shape + 8 * (_BADAL_VIEW_FIRST + k)) / 4) == 0) { return 0; }
+        k = k + 1;
+    }
+    var at = lists * sizeof(BadalBuf);
+    var ints = 8 * load64(shape + 8 * _BADAL_VIEW_INTS);
+    if (ints > 0 && memeq(a + at, b + at, ints) == 0) { return 0; }
+    return _badal_same_f32s(a + at + ints, b + at + ints, load64(shape + 8 * _BADAL_VIEW_F32S));
+}
+
+# Puts `fresh` in the place of what `out` held when `code` says that it is whole, and frees the other of the two.
+# Returns `code`.
+fn _badal_view_replace(out, fresh, shape, code): i64 {
+    if (code != BADAL_ERR_NONE) {
+        _badal_view_drop(fresh, shape);
+        return code;
+    }
+    _badal_view_drop(out, shape);
+    memcpy(out, fresh,
+      load64(shape + 8 * _BADAL_VIEW_LISTS) * sizeof(BadalBuf) + 8 * load64(shape + 8 * _BADAL_VIEW_INTS)
+      + 4 * load64(shape + 8 * _BADAL_VIEW_F32S));
+    return BADAL_ERR_NONE;
+}
+
+# The owner of a record's memory.
+#must_use
+fn _badal_view_owner(view): i64 {
+    var first: *BadalBuf = _badal_view_list(view, 0);
+    return first.owner;
+}
+
+# nx × ny × nz, or -1 when one of them is negative or there would be more than a buffer holds.
+#must_use
+fn _badal_cells(nx, ny, nz): i64 {
+    if (nx < 0 || ny < 0 || nz < 0) { return -1; }
+    if (nx == 0 || ny == 0 || nz == 0) { return 0; }
+    if (nx > _BADAL_BUF_MAX / ny || nx * ny > _BADAL_BUF_MAX / nz) { return -1; }
+    return nx * ny * nz;
+}
+
+# Empties a record and makes room for `n` elements in each of its lists. BADAL_ERR_OUT_OF_MEMORY leaves it empty.
+fn _badal_view_room(view, shape, n): i64 {
+    _badal_view_drop(view, shape);
+    if (n < 0) { return BADAL_ERR_OUT_OF_MEMORY; }
+    var k = 0;
+    while (k < load64(shape + 8 * _BADAL_VIEW_LISTS)) {
+        if (_badal_buf_reserve(_badal_view_list(view, k), n,
+            load64(shape + 8 * (_BADAL_VIEW_FIRST + k))) != BADAL_ERR_NONE) {
+            _badal_view_drop(view, shape);
+            return BADAL_ERR_OUT_OF_MEMORY;
+        }
+        k = k + 1;
+    }
+    return BADAL_ERR_NONE;
+}
+
+# x as Rust's f32::max(x, 0) and f32::clamp(x, 0, 1) have it.
+#must_use
+fn _badal_f32_floor0(x: f32): f32 {
+    if (x > 0.0) { return x; }
+    return 0.0;
+}
+# x, with every NaN the same one, since processors differ in the one that arithmetic gives.
+#must_use
+fn _badal_f32_plain(x: f32): f32 {
+    if (x != x) { return f32_from(F64_NAN); }
+    return x;
+}
+#must_use
+fn _badal_f32_unit(x: f32): f32 {
+    if (x < 0.0) { return 0.0; }
+    if (x > 1.0) { return 1.0; }
+    return x;
+}
+
+# ── clouds ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# A layer of cloud: its base and its top (m), how much of the sky it covers, 0 to 1, how thick it is to light, 0 clear
+# and over 3 opaque, and a BadalCloudType's number, 0 to 255.
+struct BadalCloudLayer { base_altitude_m: f32; top_altitude_m: f32; coverage: f32; optical_depth: f32; cloud_type; }
+
+# Layers of cloud, BadalCloudLayers from the lowest up.
+struct BadalCloudField { layers: BadalBuf; }
+
+# Makes `field` a new one with no layer, whose memory comes from the Allocator `owner` (0: the freelist).
+fn badal_cloud_field_init(field: *BadalCloudField, owner): i64 { return _badal_view_init(field, &_BADAL_VIEW_CLOUDS,
+      owner); }
+
+# Frees what `field` holds and leaves it with no layer, with the same owner.
+fn badal_cloud_field_drop(field: *BadalCloudField): i64 { return _badal_view_drop(field, &_BADAL_VIEW_CLOUDS); }
+
+# Makes `dst`, a new field, a copy of `src`. BADAL_ERR_OUT_OF_MEMORY leaves it with no layer.
+fn badal_cloud_field_clone(dst: *BadalCloudField, src: *BadalCloudField): i64 { return _badal_view_clone(dst, src,
+      &_BADAL_VIEW_CLOUDS); }
+
+# 1 when the two are equal field by field.
+#must_use
+fn badal_cloud_field_eq(a: *BadalCloudField, b: *BadalCloudField): i64 { return _badal_view_eq(a, b,
+      &_BADAL_VIEW_CLOUDS); }
+
+# Layer k of a field, which has it.
+#must_use
+fn badal_cloud_field_layer(field: *BadalCloudField, k): *BadalCloudLayer {
+    var layers: *BadalBuf = _badal_view_list(field, 0);
+    return layers.ptr + k * sizeof(BadalCloudLayer);
+}
+
+# Makes `out` one layer: a base (m), a thickness (m), of which less than 0 is 0, a coverage, held to [0, 1], and a type,
+# 0 to 255. Its optical depth is 5 times the coverage. BADAL_ERR_INVALID_PARAMETER for a type outside that, or
+# BADAL_ERR_OUT_OF_MEMORY.
+fn badal_cloud_field_single_layer(out: *BadalCloudField, base_m: f32, thickness_m: f32, coverage: f32,
+  cloud_type): i64 {
+    if (cloud_type < 0 || cloud_type > 255) { return BADAL_ERR_INVALID_PARAMETER; }
+    if (_badal_view_room(out, &_BADAL_VIEW_CLOUDS, 1) != BADAL_ERR_NONE) { return BADAL_ERR_OUT_OF_MEMORY; }
+    var thickness: f32 = _badal_f32_floor0(thickness_m);
+    var cover: f32 = _badal_f32_unit(coverage);
+    var layer: BadalCloudLayer;
+    layer.base_altitude_m = base_m;
+    layer.top_altitude_m = _badal_f32_plain(base_m + thickness);
+    layer.coverage = cover;
+    layer.optical_depth = _badal_f32_plain(cover * 5.0);
+    layer.cloud_type = cloud_type;
+    return _badal_buf_append(_badal_view_list(out, 0), &layer, 1, sizeof(BadalCloudLayer));
+}
+
+# How much of the sky is covered over each cell of a level grid.
+struct BadalCloudCoverageMap {
+    coverage: BadalBuf;                  # f32s, 0 to 1: cell (x, y) is at y nx + x
+    nx;
+    ny;
+    origin_x: f32;                       # where cell (0, 0) is (m)
+    origin_z: f32;
+    spacing: f32;                        # between cells (m)
+}
+
+# Makes `map` a new one with no cell, whose memory comes from the Allocator `owner` (0: the freelist).
+fn badal_cloud_coverage_map_init(map: *BadalCloudCoverageMap, owner): i64 { return _badal_view_init(map,
+      &_BADAL_VIEW_COVERAGE, owner); }
+
+# Frees what `map` holds and leaves it with no cell, with the same owner.
+fn badal_cloud_coverage_map_drop(map: *BadalCloudCoverageMap): i64 { return _badal_view_drop(map,
+      &_BADAL_VIEW_COVERAGE); }
+
+# Makes `dst`, a new map, a copy of `src`. BADAL_ERR_OUT_OF_MEMORY leaves it with no cell.
+fn badal_cloud_coverage_map_clone(dst: *BadalCloudCoverageMap, src: *BadalCloudCoverageMap): i64 {
+    return _badal_view_clone(dst, src, &_BADAL_VIEW_COVERAGE);
+}
+
+# 1 when the two are equal field by field.
+#must_use
+fn badal_cloud_coverage_map_eq(a: *BadalCloudCoverageMap, b: *BadalCloudCoverageMap): i64 {
+    return _badal_view_eq(a, b, &_BADAL_VIEW_COVERAGE);
+}
+
+# Makes `out` a cover of nx by ny cells whose mean is about mean_coverage, c, held to [0, 1]: c + 2 min(c, 1 - c)
+# fBm(x/L, y/L), held to [0, 1], for hisab's Perlin noise in 4 octaves, each of half the last one's size and strength,
+# and a length L (m), the size of a patch of cloud. A clear or an overcast mean stays even, and so does any for a length
+# that is not positive and finite. The same seed always gives the same cover.
+fn badal_cloud_coverage_map_from_noise(out: *BadalCloudCoverageMap, nx, ny, origin_x: f32, origin_z: f32, spacing: f32,
+  mean_coverage: f32, correlation_length_m: f32, seed): i64 {
+    var e = _badal_view_room(out, &_BADAL_VIEW_COVERAGE, _badal_cells(nx, ny, 1));
+    out.origin_x = origin_x;
+    out.origin_z = origin_z;
+    out.spacing = spacing;
+    if (e != BADAL_ERR_NONE) {
+        #ifdef BADAL_LOGGING
+        _badal_warn("badal::soorat: a cloud coverage map of {i} × {i} is too large; it is left empty", nx, ny);
+        #endif
+        return e;
+    }
+    out.nx = nx;
+    out.ny = ny;
+    var mean: f32 = _badal_f32_unit(mean_coverage);
+    var rest: f32 = 1.0 - mean;                          # exact where it is the smaller
+    if (mean < rest) { rest = mean; }
+    var length: f64 = correlation_length_m;
+    var base: f64 = mean;
+    var strength: f64 = rest;
+    var even = (strength > 0.0 && length > 0.0 && f64_is_finite(length) == 1) == 0;
+    var scale: BadalTd;
+    _badal_td_set(&scale, strength + strength);
+    var offset: f64[2];
+    _badal_noise_offsets(&offset, 1, seed);
+    var x: BadalTd;
+    var y: BadalTd;
+    var cells: *BadalBuf = _badal_view_list(out, 0);
+    var i = 0;
+    while (i < nx * ny) {
+        var c: f32 = mean;
+        if (even == 0) {
+            _badal_noise_place(&x, origin_x, i % nx, spacing, length, offset[0], 0);
+            _badal_noise_place(&y, origin_z, i / nx, spacing, length, offset[1], 0);
+            c = _badal_f32_unit(_badal_noise_mix(base, &scale, &x, &y));
+        }
+        store32(cells.ptr + 4 * i, load32(&c));
+        i = i + 1;
+    }
+    cells.len = i;
+    return BADAL_ERR_NONE;
+}
+
+# ── the noise ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Puts `pairs` pairs of offsets in [0, 256), one period of the noise, at `out`: hisab's PCG32 on the stream "badal", so
+# each seed has a patch of the noise of its own.
+#
+# UPSTREAM(L4): hisab's pcg32_new has one stream only, and allocates.
+fn _badal_noise_offsets(out, pairs, seed): i64 {
+    var g: i64[2];
+    g[0] = 0;
+    g[1] = 2 * 0x626164616c + 1;
+    pcg32_next(&g);
+    g[0] = g[0] + seed;
+    pcg32_next(&g);
+    var k = 0;
+    while (k < 2 * pairs) {
+        var x: f64 = pcg32_next_f64(&g);
+        x = x * 256.0;
+        store64(out + 8 * k, load64(&x));
+        k = k + 1;
+    }
+    return 0;
+}
+
+# r = (origin + i × spacing)/length + offset + 37.31 level, less a multiple of the noise's period, 256. The remainders
+# are exact, so it is as good far from the origin as near it.
+fn _badal_noise_place(r: *BadalTd, origin: f64, i, spacing: f64, length: f64, offset: f64, level): i64 {
+    var period: f64 = 256.0 * length;
+    var step: BadalTd;
+    var part: f64 = f64_fmod(origin, period);
+    _badal_td_prod_dd(&step, f64_from(i), spacing);
+    var high: f64 = f64_fmod(step.h, period);
+    var low: f64 = f64_fmod(step.m, period);
+    _badal_td_sum_dd(r, high, low);
+    _badal_td_add_d(r, r, part);
+    _badal_td_div_d(r, r, length);
+    _badal_td_add_d(r, r, offset);
+    if (level == 0) { return 0; }
+    _badal_td_set(&step, f64_from(3731 * level % 25600));
+    _badal_td_div_d(&step, &step, 100.0);
+    return _badal_td_add(r, r, &step);
+}
+
+# How far hisab's noise of a place rounded to an f64 can be from that place's own. The place is below 2^10, so it moves
+# by 2^-44 at most; an octave turns that into no more than 17 × 2^-44, its slope being below 8.5 along each axis, and
+# their mean is below that ×3.
+const _BADAL_NOISE_OFF = 0.000000000003637978807091713;                  # 2^-38
+
+# The f32 nearest base + scale × fBm(x, y). hisab's noise decides it, but for the one in some ten thousand that is too
+# near to the middle of two f32s for an f64 to tell.
+#must_use
+fn _badal_noise_mix(base: f64, scale: *BadalTd, x: *BadalTd, y: *BadalTd): f32 {
+    var place: f64 = x.h + y.h + scale.h + base;
+    if (f64_is_finite(place) == 0) { return f32_from(F64_NAN); }
+    var rough: f64 = 0.0;
+    var drawn, refusal = fbm_2d_checked(x.h, y.h, 4, 1.0, 1.0, 0.5, &rough);
+    var v: f64 = base + scale.h * rough;
+    var off: f64 = scale.h * _BADAL_NOISE_OFF + f64_abs(v) * _BADAL_EPSILON;
+    var less: f32 = f32_from(v - off);
+    var more: f32 = f32_from(v + off);
+    if (drawn == Ok && load32(&less) == load32(&more)) { return less; }
+    var n: BadalTd;
+    _badal_noise_td(&n, x, y);
+    _badal_td_mul(&n, &n, scale);
+    _badal_td_add_d(&n, &n, base);
+    return _badal_td_round_f32(&n);
+}
+
+# r = fBm(x, y), hisab's fbm_2d_checked for 4 octaves and a persistence of 1/2: the sum of 2^-i Perlin(2^i x, 2^i y)
+# over 15/8.
+#
+# UPSTREAM(L5): hisab's noise takes and gives f64s. Its permutation, noise_perm, and its choice of slopes are used here.
+fn _badal_noise_td(r: *BadalTd, x: *BadalTd, y: *BadalTd): i64 {
+    var sum: BadalTd;
+    var px: BadalTd;
+    var py: BadalTd;
+    var n: BadalTd;
+    var size: f64 = 1.0;
+    _badal_td_set(&sum, 0.0);
+    while (size < 16.0) {
+        _badal_td_mul_d(&px, x, size);
+        _badal_td_mul_d(&py, y, size);
+        _badal_perlin_td(&n, &px, &py);
+        _badal_td_mul_d(&n, &n, 1.0 / size);
+        _badal_td_add(&sum, &sum, &n);
+        size = size + size;
+    }
+    _badal_td_mul_d(&sum, &sum, 8.0);
+    return _badal_td_div_d(r, &sum, 15.0);
+}
+
+# Takes the whole number below a from it, and returns that number mod 256, which is all that the lattice needs. A place
+# past 2^53 has whole numbers in more than the first of its f64s, and one past 2^63 is no i64.
+fn _badal_td_split(a: *BadalTd): i64 {
+    var cell = 0;
+    var parts = 4;
+    while (parts > 0) {
+        var whole: f64 = f64_floor(a.h);
+        if (whole == a.h && (a.m < 0.0 || (a.m == 0.0 && a.l < 0.0))) { whole = whole - 1.0; }
+        if (whole == 0.0 || f64_is_finite(whole) == 0) { return cell & 255; }
+        _badal_td_add_d(a, a, -whole);
+        cell = cell + f64_to(f64_fmod(whole, 256.0));
+        parts = parts - 1;
+    }
+    return cell & 255;
+}
+
+# r = Perlin's noise at (x, y), which it changes.
+fn _badal_perlin_td(r: *BadalTd, x: *BadalTd, y: *BadalTd): i64 {
+    var column = _badal_td_split(x);
+    var row = _badal_td_split(y);
+    var u: BadalTd;
+    var v: BadalTd;
+    var x1: BadalTd;
+    var y1: BadalTd;
+    var a: BadalTd;
+    var b: BadalTd;
+    var low: BadalTd;
+    _badal_noise_ease(&u, x);
+    _badal_noise_ease(&v, y);
+    _badal_td_add_d(&x1, x, -1.0);
+    _badal_td_add_d(&y1, y, -1.0);
+    var left = noise_perm(column);
+    var right = noise_perm(column + 1);
+    _badal_noise_slope(&a, noise_perm(left + row), x, y);
+    _badal_noise_slope(&b, noise_perm(right + row), &x1, y);
+    _badal_noise_between(&low, &a, &b, &u);
+    _badal_noise_slope(&a, noise_perm(left + row + 1), x, &y1);
+    _badal_noise_slope(&b, noise_perm(right + row + 1), &x1, &y1);
+    _badal_noise_between(&a, &a, &b, &u);
+    return _badal_noise_between(r, &low, &a, &v);
+}
+
+# r = t³ (t (6 t - 15) + 10).
+fn _badal_noise_ease(r: *BadalTd, t: *BadalTd): i64 {
+    var s: BadalTd;
+    _badal_td_mul_d(&s, t, 6.0);
+    _badal_td_add_d(&s, &s, -15.0);
+    _badal_td_mul(&s, &s, t);
+    _badal_td_add_d(&s, &s, 10.0);
+    _badal_td_mul(&s, &s, t);
+    _badal_td_mul(&s, &s, t);
+    return _badal_td_mul(r, &s, t);
+}
+
+# r = ±x ± y, by the last two bits of a corner's hash.
+fn _badal_noise_slope(r: *BadalTd, hash, x: *BadalTd, y: *BadalTd): i64 {
+    if ((hash & 1) == 0) { _badal_td_copy(r, x); } else { _badal_td_neg(r, x); }
+    if ((hash & 2) == 0) { return _badal_td_add(r, r, y); }
+    return _badal_td_sub(r, r, y);
+}
+
+# r = a + (b - a) t.
+fn _badal_noise_between(r: *BadalTd, a: *BadalTd, b: *BadalTd, t: *BadalTd): i64 {
+    var d: BadalTd;
+    _badal_td_sub(&d, b, a);
+    _badal_td_mul(&d, &d, t);
+    return _badal_td_add(r, a, &d);
+}
+
+# ── winds ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The wind at each point of a grid, one level or more.
+struct BadalWindVectorField {
+    vectors: BadalBuf;                   # three f32s each, u, v and w (m/s): point (x, y, z) is at (z ny + y) nx + x
+    nx;
+    ny;
+    nz;
+    origin_x: f32;                       # where point (0, 0, 0) is (m)
+    origin_y: f32;
+    origin_z: f32;
+    spacing_h: f32;                      # between points of a level, and between levels (m)
+    spacing_v: f32;
+    max_speed: f32;                      # the greatest speed (m/s)
+}
+
+# Makes `field` a new one with no point, whose memory comes from the Allocator `owner` (0: the freelist).
+fn badal_wind_vector_field_init(field: *BadalWindVectorField, owner): i64 { return _badal_view_init(field,
+      &_BADAL_VIEW_WIND, owner); }
+
+# Frees what `field` holds and leaves it with no point, with the same owner.
+fn badal_wind_vector_field_drop(field: *BadalWindVectorField): i64 { return _badal_view_drop(field,
+      &_BADAL_VIEW_WIND); }
+
+# Makes `dst`, a new field, a copy of `src`. BADAL_ERR_OUT_OF_MEMORY leaves it with no point.
+fn badal_wind_vector_field_clone(dst: *BadalWindVectorField, src: *BadalWindVectorField): i64 {
+    return _badal_view_clone(dst, src, &_BADAL_VIEW_WIND);
+}
+
+# 1 when the two are equal field by field.
+#must_use
+fn badal_wind_vector_field_eq(a: *BadalWindVectorField, b: *BadalWindVectorField): i64 { return _badal_view_eq(a, b,
+      &_BADAL_VIEW_WIND); }
+
+# r = √(u² + v² + w²).
+fn _badal_speed_td(r: *BadalTd, u: f64, v: f64, w: f64): i64 {
+    var x: BadalTd;
+    _badal_td_prod_dd(r, u, u);
+    _badal_td_prod_dd(&x, v, v);
+    _badal_td_add(r, r, &x);
+    _badal_td_prod_dd(&x, w, w);
+    _badal_td_add(r, r, &x);
+    return _badal_td_sqrt(r, r);
+}
+
+# Makes `out` one level of nx by ny points with the same wind (m/s).
+fn badal_wind_vector_field_uniform_surface(out: *BadalWindVectorField, nx, ny, origin_x: f32, origin_y: f32,
+  origin_z: f32,
+  spacing: f32, wind_u: f32, wind_v: f32): i64 {
+    var e = _badal_view_room(out, &_BADAL_VIEW_WIND, _badal_cells(nx, ny, 1));
+    var speed: BadalTd;
+    _badal_speed_td(&speed, wind_u, wind_v, 0.0);
+    out.origin_x = origin_x;
+    out.origin_y = origin_y;
+    out.origin_z = origin_z;
+    out.spacing_h = spacing;
+    out.max_speed = _badal_td_round_f32(&speed);
+    if (e != BADAL_ERR_NONE) {
+        #ifdef BADAL_LOGGING
+        _badal_warn("badal::soorat: a wind field of {i} × {i} is too large; it is left empty", nx, ny);
+        #endif
+        return e;
+    }
+    out.nx = nx;
+    out.ny = ny;
+    out.nz = 1;
+    var points: *BadalBuf = _badal_view_list(out, 0);
+    var i = 0;
+    while (i < nx * ny) {
+        store32(points.ptr + 12 * i, load32(&wind_u));
+        store32(points.ptr + 12 * i + 4, load32(&wind_v));
+        store32(points.ptr + 12 * i + 8, 0);
+        i = i + 1;
+    }
+    points.len = i;
+    return BADAL_ERR_NONE;
+}
+
+# Makes the level wind gusty: to u and to v, two noises of their own (badal_cloud_coverage_map_from_noise has which),
+# times the intensity and the speed there, at places over a length (m), the size of an eddy. Each level has a patch of
+# the noise of its own. A component moves by no more than about the intensity times the speed, so calm air stays calm,
+# and the same seed always does the same. max_speed becomes the new one. An intensity or a length that is not positive
+# and finite, or vectors that do not match the dimensions, change nothing. Returns BADAL_ERR_NONE.
+fn badal_wind_vector_field_add_turbulence(field: *BadalWindVectorField, intensity: f32, correlation_length_m: f32,
+  seed): i64 {
+    var strength: f64 = intensity;
+    var length: f64 = correlation_length_m;
+    var points: *BadalBuf = _badal_view_list(field, 0);
+    var nx = field.nx;
+    var ny = field.ny;
+    if ((strength > 0.0 && length > 0.0) == 0 || f64_is_finite(strength) == 0
+      || f64_is_finite(length) == 0) { return BADAL_ERR_NONE; }
+    if (points.len == 0 || _badal_cells(nx, ny, field.nz) != points.len) { return BADAL_ERR_NONE; }
+    var offset: f64[4];
+    _badal_noise_offsets(&offset, 2, seed);
+    var most: f32 = 0.0;
+    var x: BadalTd;
+    var y: BadalTd;
+    var scale: BadalTd;
+    var i = 0;
+    while (i < points.len) {
+        var at = points.ptr + 12 * i;
+        var u: f32 = load32(at);
+        var v: f32 = load32(at + 4);
+        var w: f32 = load32(at + 8);
+        var level = i / (nx * ny);
+        var row = i / nx % ny;
+        _badal_speed_td(&scale, u, v, 0.0);
+        _badal_td_mul_d(&scale, &scale, strength);
+        _badal_noise_place(&x, field.origin_x, i % nx, field.spacing_h, length, offset[0], level);
+        _badal_noise_place(&y, field.origin_y, row, field.spacing_h, length, offset[1], level);
+        u = _badal_noise_mix(u, &scale, &x, &y);
+        _badal_noise_place(&x, field.origin_x, i % nx, field.spacing_h, length, offset[2], level);
+        _badal_noise_place(&y, field.origin_y, row, field.spacing_h, length, offset[3], level);
+        v = _badal_noise_mix(v, &scale, &x, &y);
+        store32(at, load32(&u));
+        store32(at + 4, load32(&v));
+        _badal_speed_td(&scale, u, v, w);
+        var speed: f32 = _badal_td_round_f32(&scale);
+        if (speed > most) { most = speed; }
+        i = i + 1;
+    }
+    field.max_speed = most;
+    return BADAL_ERR_NONE;
+}
+
+# ── rain ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# How hard it rains or snows on each cell of a level grid.
+struct BadalPrecipitationMap {
+    rates: BadalBuf;                     # f32s (mm/h): cell (x, y) is at y nx + x
+    nx;
+    ny;
+    precip_type;                         # 0 rain, 1 snow, 2 sleet and 3 hail, up to 255: not a BadalPrecipitationType
+    origin_x: f32;                       # where cell (0, 0) is (m)
+    origin_z: f32;
+    spacing: f32;                        # between cells (m)
+    max_rate: f32;                       # the greatest rate (mm/h)
+}
+
+# Makes `map` a new one with no cell, whose memory comes from the Allocator `owner` (0: the freelist).
+fn badal_precipitation_map_init(map: *BadalPrecipitationMap, owner): i64 { return _badal_view_init(map,
+      &_BADAL_VIEW_RAIN, owner); }
+
+# Frees what `map` holds and leaves it with no cell, with the same owner.
+fn badal_precipitation_map_drop(map: *BadalPrecipitationMap): i64 { return _badal_view_drop(map, &_BADAL_VIEW_RAIN); }
+
+# Makes `dst`, a new map, a copy of `src`. BADAL_ERR_OUT_OF_MEMORY leaves it with no cell.
+fn badal_precipitation_map_clone(dst: *BadalPrecipitationMap, src: *BadalPrecipitationMap): i64 {
+    return _badal_view_clone(dst, src, &_BADAL_VIEW_RAIN);
+}
+
+# 1 when the two are equal field by field.
+#must_use
+fn badal_precipitation_map_eq(a: *BadalPrecipitationMap, b: *BadalPrecipitationMap): i64 { return _badal_view_eq(a, b,
+      &_BADAL_VIEW_RAIN); }
+
+# Makes `out` a map of nx by ny cells with the same rate (mm/h), 0 for one that is negative or a NaN, of a type from 0
+# to 255. BADAL_ERR_INVALID_PARAMETER, with `out` as it was, for a type outside that.
+fn badal_precipitation_map_uniform(out: *BadalPrecipitationMap, nx, ny, origin_x: f32, origin_z: f32, spacing: f32,
+  rate_mm_hr: f32,
+  precip_type): i64 {
+    if (precip_type < 0 || precip_type > 255) { return BADAL_ERR_INVALID_PARAMETER; }
+    var e = _badal_view_room(out, &_BADAL_VIEW_RAIN, _badal_cells(nx, ny, 1));
+    var rate: f32 = _badal_f32_floor0(rate_mm_hr);
+    out.origin_x = origin_x;
+    out.origin_z = origin_z;
+    out.spacing = spacing;
+    out.precip_type = precip_type;
+    out.max_rate = rate;
+    if (e != BADAL_ERR_NONE) {
+        #ifdef BADAL_LOGGING
+        _badal_warn("badal::soorat: a precipitation map of {i} × {i} is too large; it is left empty", nx, ny);
+        #endif
+        return e;
+    }
+    out.nx = nx;
+    out.ny = ny;
+    var cells: *BadalBuf = _badal_view_list(out, 0);
+    var i = 0;
+    while (i < nx * ny) {
+        store32(cells.ptr + 4 * i, load32(&rate));
+        i = i + 1;
+    }
+    cells.len = i;
+    return BADAL_ERR_NONE;
+}
+
+# ── a slice of the atmosphere ───────────────────────────────────────────────────────────────────────────────────────
+
+# The temperature and the pressure over a stretch of ground, up to an altitude.
+struct BadalAtmosphericSection {
+    temperature: BadalBuf;               # f32s (K): point x of level a is at a nx + x
+    pressure: BadalBuf;                  # f32s (Pa)
+    nx;                                  # points along the ground, and levels
+    n_alt;
+    min_x: f32;                          # the stretch, and the lowest and the highest level (m)
+    max_x: f32;
+    min_altitude: f32;
+    max_altitude: f32;
+}
+
+# Makes `section` a new one with no point, whose memory comes from the Allocator `owner` (0: the freelist).
+fn badal_atmospheric_section_init(section: *BadalAtmosphericSection, owner): i64 {
+    return _badal_view_init(section, &_BADAL_VIEW_SECTION, owner);
+}
+
+# Frees what `section` holds and leaves it with no point, with the same owner.
+fn badal_atmospheric_section_drop(section: *BadalAtmosphericSection): i64 { return _badal_view_drop(section,
+      &_BADAL_VIEW_SECTION); }
+
+# Makes `dst`, a new section, a copy of `src`. BADAL_ERR_OUT_OF_MEMORY leaves it with no point.
+fn badal_atmospheric_section_clone(dst: *BadalAtmosphericSection, src: *BadalAtmosphericSection): i64 {
+    return _badal_view_clone(dst, src, &_BADAL_VIEW_SECTION);
+}
+
+# 1 when the two are equal field by field.
+#must_use
+fn badal_atmospheric_section_eq(a: *BadalAtmosphericSection, b: *BadalAtmosphericSection): i64 {
+    return _badal_view_eq(a, b, &_BADAL_VIEW_SECTION);
+}
+
+# Makes `out` the standard atmosphere over a stretch (m) of nx points, at n_alt levels evenly from 0 to max_altitude_m,
+# a geopotential altitude; a single level is at 0.
+fn badal_atmospheric_section_isa(out: *BadalAtmosphericSection, min_x: f32, max_x: f32, nx, max_altitude_m: f32,
+  n_alt): i64 {
+    var e = _badal_view_room(out, &_BADAL_VIEW_SECTION, _badal_cells(nx, n_alt, 1));
+    out.min_x = min_x;
+    out.max_x = max_x;
+    out.max_altitude = max_altitude_m;
+    if (e != BADAL_ERR_NONE) {
+        #ifdef BADAL_LOGGING
+        _badal_warn("badal::soorat: an atmospheric section of {i} × {i} is too large; it is left empty", nx, n_alt);
+        #endif
+        return e;
+    }
+    out.nx = nx;
+    out.n_alt = n_alt;
+    var temperature: *BadalBuf = _badal_view_list(out, 0);
+    var pressure: *BadalBuf = _badal_view_list(out, 1);
+    var h: BadalTd;
+    var r: BadalTd;
+    var a = 0;
+    while (a < n_alt && nx > 0) {
+        _badal_td_set(&h, 0.0);
+        if (n_alt > 1) {
+            _badal_td_prod_dd(&h, max_altitude_m, f64_from(a));
+            _badal_td_div_d(&h, &h, f64_from(n_alt - 1));
+        }
+        _badal_isa_temperature_td(&r, &h);
+        var t: f32 = _badal_td_round_f32(&r);
+        _badal_isa_pressure_td(&r, &h);
+        var p: f32 = _badal_td_round_f32(&r);
+        var i = a * nx;
+        while (i < (a + 1) * nx) {
+            store32(temperature.ptr + 4 * i, load32(&t));
+            store32(pressure.ptr + 4 * i, load32(&p));
+            i = i + 1;
+        }
+        a = a + 1;
+    }
+    temperature.len = nx * n_alt;
+    pressure.len = nx * n_alt;
+    return BADAL_ERR_NONE;
+}
+
+# ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# Each `_to_json` appends a record to `out`, and returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with `out` as it
+# was. Each `_from_json` reads the `n` bytes at `p` into `out`, and returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or
+# BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+
+# A list's element from its node.
+fn _badal_json_read_f32(r: *BadalJson, v, at): i64 {
+    store32(at, _badal_json_f32(r, v));
+    return 0;
+}
+fn _badal_json_read_vector(r: *BadalJson, v, at): i64 { return _badal_json_f32s(r, v, at, 3); }
+fn _badal_json_read_layer(r: *BadalJson, v, layer: *BadalCloudLayer): i64 {
+    v = _badal_json_struct(r, v, 5);
+    layer.base_altitude_m = _badal_json_f32(r, _badal_json_field(r, v, 0, "base_altitude_m"));
+    layer.top_altitude_m = _badal_json_f32(r, _badal_json_field(r, v, 1, "top_altitude_m"));
+    layer.coverage = _badal_json_f32(r, _badal_json_field(r, v, 2, "coverage"));
+    layer.cloud_type = _badal_json_int(r, _badal_json_field(r, v, 3, "cloud_type"), 0, 255);
+    layer.optical_depth = _badal_json_f32(r, _badal_json_field(r, v, 4, "optical_depth"));
+    return 0;
+}
+
+# Closes the object that `out` ends in. Returns e, with `out` as it was before when that is a failure.
+fn _badal_json_end(out: *BadalBuf, before, e): i64 {
+    e = e | _badal_buf_cstr(out, "}");
+    if (e != BADAL_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Appends the clouds as JSON to `out`, the fields in their order. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY
+# with `out` as it was.
+fn badal_cloud_field_to_json(field: *BadalCloudField, out: *BadalBuf): i64 {
+    var before = out.len;
+    var layers: *BadalBuf = _badal_view_list(field, 0);
+    var e = _badal_buf_cstr(out, "{") | _badal_json_put_key(out, "layers") | _badal_buf_cstr(out, "[");
+    var k = 0;
+    while (k < layers.len) {
+        var layer: *BadalCloudLayer = badal_cloud_field_layer(field, k);
+        var x: f32 = layer.base_altitude_m;
+        if (k > 0) { e = e | _badal_buf_cstr(out, ","); }
+        e = e | _badal_buf_cstr(out, "{") | _badal_json_put_key(out, "base_altitude_m") | _badal_json_put_f32(out,
+          load32(&x));
+        x = layer.top_altitude_m;
+        e = e | _badal_json_put_key(out, "top_altitude_m") | _badal_json_put_f32(out, load32(&x));
+        x = layer.coverage;
+        e = e | _badal_json_put_key(out, "coverage") | _badal_json_put_f32(out, load32(&x));
+        e = e | _badal_json_put_key(out, "cloud_type") | _badal_buf_int(out, layer.cloud_type);
+        x = layer.optical_depth;
+        e = e | _badal_json_put_key(out, "optical_depth") | _badal_json_put_f32(out, load32(&x)) | _badal_buf_cstr(out,
+          "}");
+        k = k + 1;
+    }
+    return _badal_json_end(out, before, e | _badal_buf_cstr(out, "]"));
+}
+
+# Reads the `n` bytes at `p` as the JSON of a BadalCloudField into `out`, whose own points go. Returns BADAL_ERR_NONE,
+# or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_cloud_field_from_json(out: *BadalCloudField, p, n, err: *BadalError): i64 {
+    var fresh: BadalCloudField;
+    badal_cloud_field_init(&fresh, _badal_view_owner(out));
+    var r: BadalJson;
+    var v = _badal_json_struct(&r, _badal_json_open(&r, p, n, err), 1);
+    _badal_json_list(&r, _badal_json_field(&r, v, 0, "layers"), &_badal_json_read_layer, sizeof(BadalCloudLayer),
+      _badal_view_list(&fresh, 0));
+    return _badal_view_replace(out, &fresh, &_BADAL_VIEW_CLOUDS, _badal_json_close(&r));
+}
+
+# Appends the f32 at `p` under a name.
+fn _badal_json_put_f32_field(out: *BadalBuf, name: cstring, p): i64 {
+    return _badal_json_put_key(out, name) | _badal_json_put_f32(out, load32(p));
+}
+
+# Appends the `n` f32s at `p` under a name, and the `n` counts.
+fn _badal_json_put_f32s_field(out: *BadalBuf, name: cstring, p, n): i64 {
+    return _badal_json_put_key(out, name) | _badal_json_put_f32s(out, p, n);
+}
+fn _badal_json_put_counts_field(out: *BadalBuf, name: cstring, p, n): i64 {
+    return _badal_json_put_key(out, name) | _badal_json_put_ints(out, p, n);
+}
+
+# Appends the map as JSON to `out`, the fields in their order. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with
+# `out` as it was.
+fn badal_cloud_coverage_map_to_json(map: *BadalCloudCoverageMap, out: *BadalBuf): i64 {
+    var before = out.len;
+    var cells: *BadalBuf = _badal_view_list(map, 0);
+    var at = map;
+    var e = _badal_buf_cstr(out, "{") | _badal_json_put_f32s_field(out, "coverage", cells.ptr, cells.len);
+    e = e | _badal_json_put_counts_field(out, "dimensions", at + offsetof(BadalCloudCoverageMap, nx), 2);
+    e = e | _badal_json_put_f32s_field(out, "origin", at + offsetof(BadalCloudCoverageMap, origin_x), 2);
+    e = e | _badal_json_put_f32_field(out, "spacing", at + offsetof(BadalCloudCoverageMap, spacing));
+    return _badal_json_end(out, before, e);
+}
+
+# Reads the `n` bytes at `p` as the JSON of a BadalCloudCoverageMap into `out`, whose own points go. Returns
+# BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
+# which may be 0.
+fn badal_cloud_coverage_map_from_json(out: *BadalCloudCoverageMap, p, n, err: *BadalError): i64 {
+    var fresh: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&fresh, _badal_view_owner(out));
+    var at = &fresh;
+    var r: BadalJson;
+    var v = _badal_json_struct(&r, _badal_json_open(&r, p, n, err), 4);
+    _badal_json_list(&r, _badal_json_field(&r, v, 0, "coverage"), &_badal_json_read_f32, 4, _badal_view_list(&fresh,
+        0));
+    _badal_json_counts(&r, _badal_json_field(&r, v, 1, "dimensions"), at + offsetof(BadalCloudCoverageMap, nx), 2);
+    _badal_json_f32s(&r, _badal_json_field(&r, v, 2, "origin"), at + offsetof(BadalCloudCoverageMap, origin_x), 2);
+    _badal_json_read_f32(&r, _badal_json_field(&r, v, 3, "spacing"), at + offsetof(BadalCloudCoverageMap, spacing));
+    return _badal_view_replace(out, &fresh, &_BADAL_VIEW_COVERAGE, _badal_json_close(&r));
+}
+
+# Appends the winds as JSON to `out`, the fields in their order. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with
+# `out` as it was.
+fn badal_wind_vector_field_to_json(field: *BadalWindVectorField, out: *BadalBuf): i64 {
+    var before = out.len;
+    var points: *BadalBuf = _badal_view_list(field, 0);
+    var at = field;
+    var e = _badal_buf_cstr(out, "{") | _badal_json_put_key(out, "vectors") | _badal_buf_cstr(out, "[");
+    var k = 0;
+    while (k < points.len) {
+        if (k > 0) { e = e | _badal_buf_cstr(out, ","); }
+        e = e | _badal_json_put_f32s(out, points.ptr + 12 * k, 3);
+        k = k + 1;
+    }
+    e = e | _badal_buf_cstr(out, "]") | _badal_json_put_counts_field(out, "dimensions",
+      at + offsetof(BadalWindVectorField, nx), 3);
+    e = e | _badal_json_put_f32s_field(out, "origin", at + offsetof(BadalWindVectorField, origin_x), 3);
+    e = e | _badal_json_put_f32_field(out, "spacing_h", at + offsetof(BadalWindVectorField, spacing_h));
+    e = e | _badal_json_put_f32_field(out, "spacing_v", at + offsetof(BadalWindVectorField, spacing_v));
+    e = e | _badal_json_put_f32_field(out, "max_speed", at + offsetof(BadalWindVectorField, max_speed));
+    return _badal_json_end(out, before, e);
+}
+
+# Reads the `n` bytes at `p` as the JSON of a BadalWindVectorField into `out`, whose own points go. Returns
+# BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
+# which may be 0.
+fn badal_wind_vector_field_from_json(out: *BadalWindVectorField, p, n, err: *BadalError): i64 {
+    var fresh: BadalWindVectorField;
+    badal_wind_vector_field_init(&fresh, _badal_view_owner(out));
+    var at = &fresh;
+    var r: BadalJson;
+    var v = _badal_json_struct(&r, _badal_json_open(&r, p, n, err), 6);
+    _badal_json_list(&r, _badal_json_field(&r, v, 0, "vectors"), &_badal_json_read_vector, 12, _badal_view_list(&fresh,
+        0));
+    _badal_json_counts(&r, _badal_json_field(&r, v, 1, "dimensions"), at + offsetof(BadalWindVectorField, nx), 3);
+    _badal_json_f32s(&r, _badal_json_field(&r, v, 2, "origin"), at + offsetof(BadalWindVectorField, origin_x), 3);
+    _badal_json_read_f32(&r, _badal_json_field(&r, v, 3, "spacing_h"), at + offsetof(BadalWindVectorField, spacing_h));
+    _badal_json_read_f32(&r, _badal_json_field(&r, v, 4, "spacing_v"), at + offsetof(BadalWindVectorField, spacing_v));
+    _badal_json_read_f32(&r, _badal_json_field(&r, v, 5, "max_speed"), at + offsetof(BadalWindVectorField, max_speed));
+    return _badal_view_replace(out, &fresh, &_BADAL_VIEW_WIND, _badal_json_close(&r));
+}
+
+# Appends the map as JSON to `out`, the fields in their order. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with
+# `out` as it was.
+fn badal_precipitation_map_to_json(map: *BadalPrecipitationMap, out: *BadalBuf): i64 {
+    var before = out.len;
+    var cells: *BadalBuf = _badal_view_list(map, 0);
+    var at = map;
+    var e = _badal_buf_cstr(out, "{") | _badal_json_put_f32s_field(out, "rates", cells.ptr, cells.len);
+    e = e | _badal_json_put_counts_field(out, "dimensions", at + offsetof(BadalPrecipitationMap, nx), 2);
+    e = e | _badal_json_put_f32s_field(out, "origin", at + offsetof(BadalPrecipitationMap, origin_x), 2);
+    e = e | _badal_json_put_f32_field(out, "spacing", at + offsetof(BadalPrecipitationMap, spacing));
+    e = e | _badal_json_put_key(out, "precip_type") | _badal_buf_int(out, map.precip_type);
+    e = e | _badal_json_put_f32_field(out, "max_rate", at + offsetof(BadalPrecipitationMap, max_rate));
+    return _badal_json_end(out, before, e);
+}
+
+# Reads the `n` bytes at `p` as the JSON of a BadalPrecipitationMap into `out`, whose own points go. Returns
+# BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
+# which may be 0.
+fn badal_precipitation_map_from_json(out: *BadalPrecipitationMap, p, n, err: *BadalError): i64 {
+    var fresh: BadalPrecipitationMap;
+    badal_precipitation_map_init(&fresh, _badal_view_owner(out));
+    var at = &fresh;
+    var r: BadalJson;
+    var v = _badal_json_struct(&r, _badal_json_open(&r, p, n, err), 6);
+    _badal_json_list(&r, _badal_json_field(&r, v, 0, "rates"), &_badal_json_read_f32, 4, _badal_view_list(&fresh, 0));
+    _badal_json_counts(&r, _badal_json_field(&r, v, 1, "dimensions"), at + offsetof(BadalPrecipitationMap, nx), 2);
+    _badal_json_f32s(&r, _badal_json_field(&r, v, 2, "origin"), at + offsetof(BadalPrecipitationMap, origin_x), 2);
+    _badal_json_read_f32(&r, _badal_json_field(&r, v, 3, "spacing"), at + offsetof(BadalPrecipitationMap, spacing));
+    fresh.precip_type = _badal_json_int(&r, _badal_json_field(&r, v, 4, "precip_type"), 0, 255);
+    _badal_json_read_f32(&r, _badal_json_field(&r, v, 5, "max_rate"), at + offsetof(BadalPrecipitationMap, max_rate));
+    return _badal_view_replace(out, &fresh, &_BADAL_VIEW_RAIN, _badal_json_close(&r));
+}
+
+# Appends the section as JSON to `out`, the fields in their order. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY
+# with `out` as it was.
+fn badal_atmospheric_section_to_json(section: *BadalAtmosphericSection, out: *BadalBuf): i64 {
+    var before = out.len;
+    var temperature: *BadalBuf = _badal_view_list(section, 0);
+    var pressure: *BadalBuf = _badal_view_list(section, 1);
+    var at = section;
+    var e = _badal_buf_cstr(out, "{") | _badal_json_put_f32s_field(out, "temperature", temperature.ptr,
+      temperature.len);
+    e = e | _badal_json_put_f32s_field(out, "pressure", pressure.ptr, pressure.len);
+    e = e | _badal_json_put_counts_field(out, "dimensions", at + offsetof(BadalAtmosphericSection, nx), 2);
+    e = e | _badal_json_put_f32s_field(out, "horizontal_range", at + offsetof(BadalAtmosphericSection, min_x), 2);
+    e = e | _badal_json_put_f32s_field(out, "altitude_range", at + offsetof(BadalAtmosphericSection, min_altitude), 2);
+    return _badal_json_end(out, before, e);
+}
+
+# Reads the `n` bytes at `p` as the JSON of a BadalAtmosphericSection into `out`, whose own points go. Returns
+# BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
+# which may be 0.
+fn badal_atmospheric_section_from_json(out: *BadalAtmosphericSection, p, n, err: *BadalError): i64 {
+    var fresh: BadalAtmosphericSection;
+    badal_atmospheric_section_init(&fresh, _badal_view_owner(out));
+    var at = &fresh;
+    var r: BadalJson;
+    var v = _badal_json_struct(&r, _badal_json_open(&r, p, n, err), 5);
+    _badal_json_list(&r, _badal_json_field(&r, v, 0, "temperature"), &_badal_json_read_f32, 4, _badal_view_list(&fresh,
+        0));
+    _badal_json_list(&r, _badal_json_field(&r, v, 1, "pressure"), &_badal_json_read_f32, 4, _badal_view_list(&fresh,
+        1));
+    _badal_json_counts(&r, _badal_json_field(&r, v, 2, "dimensions"), at + offsetof(BadalAtmosphericSection, nx), 2);
+    _badal_json_f32s(&r, _badal_json_field(&r, v, 3, "horizontal_range"), at + offsetof(BadalAtmosphericSection, min_x),
+      2);
+    _badal_json_f32s(&r, _badal_json_field(&r, v, 4, "altitude_range"), at + offsetof(BadalAtmosphericSection,
+        min_altitude), 2);
+    return _badal_view_replace(out, &fresh, &_BADAL_VIEW_SECTION, _badal_json_close(&r));
+}

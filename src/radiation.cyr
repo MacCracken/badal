@@ -1,0 +1,480 @@
+# radiation.cyr — the sun's place and its light at the ground, and the heat that the ground and the air radiate.
+#
+# Angles are in radians unless a name says otherwise; latitudes and declinations are positive north.
+
+# r = sin((a - b)/2)² and s = sin((a + b)/2)², relatively exact however close a and b are, or -b, and whatever their
+# size.
+fn _badal_half_squares(r: *BadalTd, s: *BadalTd, a: f64, b: f64): i64 {
+    var sa: BadalTd;
+    var ca: BadalTd;
+    var sb: BadalTd;
+    var cb: BadalTd;
+    _badal_td_sincos_d(&sa, &ca, 0.5 * a);
+    _badal_td_sincos_d(&sb, &cb, 0.5 * b);
+    _badal_td_mul(&sa, &sa, &cb);
+    _badal_td_mul(&sb, &sb, &ca);
+    _badal_td_sub(r, &sa, &sb);
+    _badal_td_add(s, &sa, &sb);
+    if (a == b) { _badal_td_set(r, 0.0); }
+    if (a == -b) { _badal_td_set(s, 0.0); }
+    _badal_td_mul(r, r, r);
+    return _badal_td_mul(s, s, s);
+}
+
+# The solar zenith angle (rad, 0 to π; past π/2 the sun is down) for a latitude, a declination and an hour angle (rad,
+# 0 at noon): cos z = sin φ sin δ + cos φ cos δ cos h. It is worked out from the sine and the cosine of z/2, each a
+# sum of squares, so it is as good for a sun overhead as anywhere.
+#must_use
+fn badal_solar_zenith_angle(latitude_rad: f64, declination_rad: f64, hour_angle_rad: f64): f64 {
+    var low: BadalTd;
+    var high: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    var part: BadalTd;
+    var both: BadalTd;
+    _badal_half_squares(&low, &high, latitude_rad, declination_rad);
+    _badal_td_sincos_d(&s, &both, latitude_rad);
+    _badal_td_sincos_d(&s, &c, declination_rad);
+    _badal_td_mul(&both, &both, &c);
+    _badal_td_sincos_d(&s, &c, 0.5 * hour_angle_rad);
+    _badal_td_mul(&s, &s, &s);
+    _badal_td_mul(&s, &s, &both);
+    _badal_td_add(&low, &low, &s);
+    _badal_td_mul(&c, &c, &c);
+    _badal_td_mul(&c, &c, &both);
+    _badal_td_add(&high, &high, &c);
+    if (low.h < 0.0) { _badal_td_set(&low, 0.0); }
+    if (high.h < 0.0) { _badal_td_set(&high, 0.0); }
+    _badal_td_sqrt(&low, &low);
+    _badal_td_sqrt(&high, &high);
+    _badal_td_atan2(&part, &low, &high);
+    _badal_td_mul_d(&part, &part, 2.0);
+    return _badal_td_round(&part);
+}
+
+# The sun's declination (rad) on a day of the year: -23.44° cos(360°/365 (day + 10)). Good to about 1°.
+#must_use
+fn badal_solar_declination(day_of_year): f64 {
+    var a: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    _badal_td_set(&a, f64_from((day_of_year + 10) % 365));
+    _badal_td_sincos_part(&s, &c, &a, 91.25);
+    _badal_td_mul(&c, &c, &_BADAL_TD_DEGREE);
+    _badal_td_mul_d(&c, &c, -2344.0);
+    _badal_td_div_d(&c, &c, 100.0);
+    return _badal_td_round(&c);
+}
+
+# The hour angle (rad) at a solar time (h): 15° for each hour past noon.
+#must_use
+fn badal_hour_angle(solar_hour: f64): f64 {
+    var r: BadalTd;
+    _badal_td_sum_dd(&r, solar_hour, -12.0);
+    _badal_td_mul(&r, &r, &_BADAL_TD_PI);
+    _badal_td_div_d(&r, &r, 12.0);
+    return _badal_td_round(&r);
+}
+
+# Puts the sunrise's hour angle ω at `rise` and π - ω at `rest`, where cos ω = -tan φ tan δ, for the sines and
+# the cosines of φ and δ. They are 2 atan2(√cos(φ - δ), √cos(φ + δ)) and the same turned round, which holds as
+# ω nears 0 and π. Returns 0 on an ordinary day, -1 in the polar night (ω = 0) and 1 under the midnight sun (ω
+# = π).
+fn _badal_sunrise_td(rise: *BadalTd, rest: *BadalTd, sin_lat: *BadalTd, cos_lat: *BadalTd, sin_dec: *BadalTd,
+  cos_dec: *BadalTd): i64 {
+    var both: BadalTd;
+    var less: BadalTd;
+    var more: BadalTd;
+    _badal_td_mul(&both, cos_lat, cos_dec);
+    _badal_td_mul(&more, sin_lat, sin_dec);
+    _badal_td_add(&less, &both, &more);                  # cos(φ - δ)
+    _badal_td_sub(&more, &both, &more);                  # cos(φ + δ)
+    if (both.h < 0.0) {
+        _badal_td_neg(&less, &less);
+        _badal_td_neg(&more, &more);
+    }
+    if (more.h <= 0.0) {
+        _badal_td_copy(rise, &_BADAL_TD_PI);
+        _badal_td_set(rest, 0.0);
+        return 1;
+    }
+    if (less.h <= 0.0) {
+        _badal_td_copy(rest, &_BADAL_TD_PI);
+        _badal_td_set(rise, 0.0);
+        return -1;
+    }
+    _badal_td_sqrt(&less, &less);
+    _badal_td_sqrt(&more, &more);
+    _badal_td_atan2(rise, &less, &more);
+    _badal_td_mul_d(rise, rise, 2.0);
+    _badal_td_atan2(rest, &more, &less);
+    _badal_td_mul_d(rest, rest, 2.0);
+    return 0;
+}
+
+# The same in hours, 12 to half a turn, for a latitude and a declination.
+fn _badal_sunrise_hours(rise: *BadalTd, rest: *BadalTd, latitude_rad: f64, declination_rad: f64): i64 {
+    var a: BadalTd;
+    var b: BadalTd;
+    var c: BadalTd;
+    var d: BadalTd;
+    _badal_td_sincos_d(&a, &b, latitude_rad);
+    _badal_td_sincos_d(&c, &d, declination_rad);
+    var kind = _badal_sunrise_td(rise, rest, &a, &b, &c, &d);
+    if (kind != 0) {
+        _badal_td_set(rise, 6.0 + 6.0 * f64_from(kind));
+        _badal_td_set(rest, 6.0 - 6.0 * f64_from(kind));
+        return kind;
+    }
+    _badal_td_mul_d(rise, rise, 12.0);
+    _badal_td_div(rise, rise, &_BADAL_TD_PI);
+    _badal_td_mul_d(rest, rest, 12.0);
+    _badal_td_div(rest, rest, &_BADAL_TD_PI);
+    return 0;
+}
+
+# The length of the day (h) for a latitude and a declination: 0 in the polar night, 24 under the midnight sun.
+#must_use
+fn badal_day_length(latitude_rad: f64, declination_rad: f64): f64 {
+    var rise: BadalTd;
+    var rest: BadalTd;
+    _badal_sunrise_hours(&rise, &rest, latitude_rad, declination_rad);
+    _badal_td_mul_d(&rise, &rise, 2.0);
+    return _badal_td_round(&rise);
+}
+
+# The solar times (h) of sunrise and sunset: `var up, down = …`. (12, 12) in the polar night, (0, 24) under the
+# midnight sun.
+#must_use
+fn badal_sunrise_sunset(latitude_rad: f64, declination_rad: f64): (f64, f64) {
+    var rise: BadalTd;
+    var rest: BadalTd;
+    _badal_sunrise_hours(&rise, &rest, latitude_rad, declination_rad);
+    _badal_td_add_d(&rise, &rise, 12.0);
+    return (_badal_td_round(&rest), _badal_td_round(&rise));
+}
+
+# The sun's irradiance (W/m²) on level ground under a clear sky, S τ cos z. 0 for a sun that is down.
+#must_use
+fn badal_clear_sky_irradiance(zenith_rad: f64, transmissivity: f64): f64 {
+    var s: BadalTd;
+    var c: BadalTd;
+    _badal_td_sincos_d(&s, &c, zenith_rad);
+    if (c.h <= 0.0) { return 0.0; }
+    _badal_td_mul_d(&c, &c, transmissivity);
+    _badal_td_mul_d(&c, &c, BADAL_SOLAR_CONSTANT);
+    return _badal_td_round(&c);
+}
+
+# The irradiance (W/m²) under clouds that cover a fraction of the sky, held to [0, 1]: the clear sky's × (1 - 0.75
+# n^3.4). Kasten & Czeplak (1980).
+#must_use
+fn badal_cloud_attenuated_irradiance(clear_irradiance: f64, cloud_fraction: f64): f64 {
+    var n: BadalTd;
+    _badal_td_set(&n, cloud_fraction);
+    _badal_td_clamp(&n, &n, 0.0, 1.0);
+    _badal_td_pow(&n, &n, &_BADAL_TD_CLOUD_POWER);
+    _badal_td_mul_d(&n, &n, -0.75);
+    _badal_td_add_d(&n, &n, 1.0);
+    _badal_td_mul_d(&n, &n, clear_irradiance);
+    return _badal_td_round(&n);
+}
+
+# r = ε σ T⁴.
+fn _badal_gray_body_td(r: *BadalTd, emissivity: f64, temperature_k: f64): i64 {
+    _badal_td_prod_dd(r, temperature_k, temperature_k);
+    _badal_td_mul(r, r, r);
+    _badal_td_mul(r, r, &_BADAL_TD_STEFAN_BOLTZMANN);
+    return _badal_td_mul_d(r, r, emissivity);
+}
+
+# The longwave radiation (W/m²) that a surface at a temperature (K) emits: ε σ T⁴. 0 at or below absolute zero.
+#must_use
+fn badal_longwave_emission(emissivity: f64, surface_temp_k: f64): f64 {
+    if (surface_temp_k <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_gray_body_td(&r, emissivity, surface_temp_k);
+    return _badal_td_round(&r);
+}
+
+# The longwave radiation (W/m²) that comes down from air at a temperature (K): ε σ T⁴.
+#must_use
+fn badal_atmospheric_longwave(atmospheric_emissivity: f64, air_temp_k: f64): f64 {
+    return badal_longwave_emission(atmospheric_emissivity, air_temp_k);
+}
+
+# The net radiation (W/m²) at a surface: (1 - albedo) × shortwave + longwave down - longwave up. Above 0 the surface
+# warms.
+#must_use
+fn badal_net_radiation(shortwave_in: f64, albedo: f64, longwave_down: f64, longwave_up: f64): f64 {
+    var back, rest = _gcr_two_prod(shortwave_in, albedo);
+    var x: f64[5];
+    x[0] = shortwave_in;
+    x[1] = -back;
+    x[2] = -rest;
+    x[3] = longwave_down;
+    x[4] = -longwave_up;
+    return _badal_sum(&x, 5);
+}
+
+# How much the temperature changes from night to day (K), for the peak of the net radiation (W/m²) and a cloud cover,
+# held to [0, 1]: six hours of it into 1000 m of air at 1.225 kg/m³ and 1005 J/(kg K), and half of that under a full
+# cover. A rough balance.
+#must_use
+fn badal_diurnal_temperature_range(net_radiation_peak: f64, cloud_fraction: f64): f64 {
+    if (net_radiation_peak <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_set(&r, cloud_fraction);
+    _badal_td_clamp(&r, &r, 0.0, 1.0);
+    _badal_td_mul_d(&r, &r, -0.5);
+    _badal_td_add_d(&r, &r, 1.0);
+    _badal_td_mul_d(&r, &r, net_radiation_peak);
+    _badal_td_mul_d(&r, &r, 21600.0);
+    _badal_td_div_d(&r, &r, 1231125.0);
+    return _badal_td_round(&r);
+}
+
+# The temperature (K) at which a planet radiates what it takes in: (S (1 - albedo)/(4 σ))^(1/4). 0 when it takes in
+# nothing.
+#must_use
+fn badal_equilibrium_temperature(solar_irradiance: f64, albedo: f64): f64 {
+    var r: BadalTd;
+    _badal_td_sum_dd(&r, 1.0, -albedo);
+    _badal_td_mul_d(&r, &r, solar_irradiance);
+    if (r.h <= 0.0) { return 0.0; }
+    _badal_td_mul_d(&r, &r, 0.25);
+    _badal_td_div(&r, &r, &_BADAL_TD_STEFAN_BOLTZMANN);
+    _badal_td_sqrt(&r, &r);
+    _badal_td_sqrt(&r, &r);
+    return _badal_td_round(&r);
+}
+
+# ── the day's sum ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+# FAO-56's sun on a day at a latitude, a row of six triple-doubles: sin φ sin δ, cos φ cos δ, the sunset's hour
+# angle ω, π - ω, the radiation at normal incidence for a radian of hour angle (MJ/m²), and sin((φ - δ)/2)².
+enum _BadalSun {
+    _BADAL_SUN_SINES = 0;
+    _BADAL_SUN_COSINES = 24;
+    _BADAL_SUN_SET = 48;
+    _BADAL_SUN_REST = 72;
+    _BADAL_SUN_SCALE = 96;
+    _BADAL_SUN_NOON = 120;
+    _BADAL_SUN_LOG = 144;                # ln τ, for the integral
+    _BADAL_SUN_KIND = 168;               # an i64: _badal_sunrise_td's answer
+    _BADAL_SUN_SIZE = 22;                # f64s
+}
+
+# Coefficient k of FAO-56's.
+#must_use
+fn _badal_fao(k): *BadalTd { return &_BADAL_TD_FAO + 24 * k; }
+
+# Puts FAO-56's sun at `sun`: d_r = 1 + 0.033 cos J, δ = 0.409 sin(J - 1.39) with J = 2π day/365, and cos ω = -tan φ
+# tan δ, eq. 23 to 25.
+fn _badal_fao_sun(sun, latitude_rad: f64, day_of_year): i64 {
+    var day: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    var sin_lat: BadalTd;
+    var cos_lat: BadalTd;
+    var part: BadalTd;
+    var tilt: BadalTd;
+    _badal_td_set(&day, f64_from(day_of_year % 365));
+    _badal_td_sincos_part(&s, &c, &day, 91.25);
+    _badal_td_sincos(&part, &tilt, _badal_fao(3));       # sin(J - 1.39)
+    _badal_td_mul(&s, &s, &tilt);
+    _badal_td_mul(&part, &part, &c);
+    _badal_td_sub(&tilt, &s, &part);
+    _badal_td_mul(&tilt, &tilt, _badal_fao(2));
+    var scale: *BadalTd = _badal_td_at(sun, _BADAL_SUN_SCALE);
+    _badal_td_mul(scale, &c, _badal_fao(1));
+    _badal_td_add_d(scale, scale, 1.0);
+    _badal_td_mul(scale, scale, _badal_fao(0));
+    _badal_td_mul_d(scale, scale, 720.0);
+    _badal_td_div(scale, scale, &_BADAL_TD_PI);
+    _badal_td_sincos_d(&sin_lat, &cos_lat, latitude_rad);
+    _badal_td_sincos(&s, &c, &tilt);
+    _badal_td_mul(sun + _BADAL_SUN_SINES, &sin_lat, &s);
+    _badal_td_mul(sun + _BADAL_SUN_COSINES, &cos_lat, &c);
+    store64(sun + _BADAL_SUN_KIND, _badal_sunrise_td(sun + _BADAL_SUN_SET, sun + _BADAL_SUN_REST, &sin_lat, &cos_lat,
+        &s, &c));
+    var noon: *BadalTd = _badal_td_at(sun, _BADAL_SUN_NOON);
+    _badal_td_neg(&tilt, &tilt);
+    _badal_td_add_d(&tilt, &tilt, latitude_rad);
+    _badal_td_mul_d(&tilt, &tilt, 0.5);
+    _badal_td_sincos(noon, &c, &tilt);
+    return _badal_td_mul(noon, noon, noon);
+}
+
+# The extraterrestrial radiation of a day (MJ/m²) on level ground at a latitude: FAO-56, eq. 21,
+# (24 × 60/π) 0.0820 d_r (ω sin φ sin δ + cos φ cos δ sin ω). 0 in the polar night.
+#must_use
+fn badal_extraterrestrial_radiation_daily(latitude_rad: f64, day_of_year): f64 {
+    var sun: f64[22];
+    _badal_fao_sun(&sun, latitude_rad, day_of_year);
+    var kind = load64(&sun + _BADAL_SUN_KIND);
+    if (kind < 0) { return 0.0; }
+    var r: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    _badal_td_mul(&r, &sun + _BADAL_SUN_SET, &sun + _BADAL_SUN_SINES);
+    if (kind == 0) {
+        _badal_td_sincos(&s, &c, &sun + _BADAL_SUN_SET);
+        _badal_td_mul(&s, &s, &sun + _BADAL_SUN_COSINES);
+        _badal_td_add(&r, &r, &s);
+    }
+    _badal_td_mul(&r, &r, &sun + _BADAL_SUN_SCALE);
+    _badal_td_mul_d(&r, &r, 2.0);
+    return _badal_td_round(&r);
+}
+
+# r = the relative air mass for the cosine of the zenith angle and the angle in degrees.
+fn _badal_air_mass_td(r: *BadalTd, cos_z: *BadalTd, degrees: *BadalTd): i64 {
+    var p: BadalTd;
+    _badal_td_sub(&p, &_BADAL_TD_AIR_MASS + 24, degrees);
+    _badal_td_pow(&p, &p, &_BADAL_TD_AIR_MASS + 48);
+    _badal_td_mul(&p, &p, &_BADAL_TD_AIR_MASS);
+    _badal_td_add(&p, &p, cos_z);
+    _badal_td_set(r, 1.0);
+    return _badal_td_div(r, r, &p);
+}
+
+# The relative optical air mass at a zenith angle: 1/(cos z + 0.50572 (96.07995° - z)^-1.6364). Kasten & Young (1989).
+# About 1 overhead and 38 at the horizon, which a sun below it is held to.
+#must_use
+fn badal_air_mass(zenith_rad: f64): f64 {
+    var s: BadalTd;
+    var c: BadalTd;
+    var z: BadalTd;
+    _badal_td_sincos_d(&s, &c, zenith_rad);
+    if (c.h < 0.0) { _badal_td_set(&c, 0.0); }
+    _badal_td_set(&z, zenith_rad);
+    _badal_td_div(&z, &z, &_BADAL_TD_DEGREE);
+    _badal_td_clamp(&z, &z, 0.0, 90.0);
+    _badal_air_mass_td(&z, &c, &z);
+    return _badal_td_round(&z);
+}
+
+# r = τ^m(z) cos z at the hour angle h, in [0, ω].
+fn _badal_sunlight(r: *BadalTd, sun, h: *BadalTd): i64 {
+    var a: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    var low: BadalTd;
+    var cos_z: BadalTd;
+    _badal_td_mul_d(&a, h, 0.5);
+    _badal_td_sincos(&s, &c, &a);
+    _badal_td_mul(&low, &s, &s);                         # sin(z/2)²
+    _badal_td_mul(&low, &low, sun + _BADAL_SUN_COSINES);
+    _badal_td_add(&low, &low, sun + _BADAL_SUN_NOON);
+    # cos z = 2 cos φ cos δ sin((ω + h)/2) sin((ω - h)/2), which nears 0 exactly
+    if (load64(sun + _BADAL_SUN_KIND) == 0) {
+        _badal_td_add(&a, sun + _BADAL_SUN_SET, h);
+        _badal_td_mul_d(&a, &a, 0.5);
+        _badal_td_sincos(&cos_z, &c, &a);
+        _badal_td_sub(&a, sun + _BADAL_SUN_SET, h);
+        _badal_td_mul_d(&a, &a, 0.5);
+        _badal_td_sincos(&s, &c, &a);
+        _badal_td_mul(&cos_z, &cos_z, &s);
+        _badal_td_mul(&cos_z, &cos_z, sun + _BADAL_SUN_COSINES);
+        _badal_td_mul_d(&cos_z, &cos_z, 2.0);
+    } else {
+        _badal_td_mul_d(&cos_z, &low, -2.0);
+        _badal_td_add_d(&cos_z, &cos_z, 1.0);
+    }
+    if (cos_z.h <= 0.0) { return _badal_td_set(r, 0.0); }
+    _badal_td_rsub_d(&c, 1.0, &low);
+    _badal_td_sqrt(&low, &low);
+    _badal_td_sqrt(&c, &c);
+    _badal_td_atan2(&a, &low, &c);
+    _badal_td_mul_d(&a, &a, 2.0);
+    _badal_td_div(&a, &a, &_BADAL_TD_DEGREE);
+    _badal_air_mass_td(&a, &cos_z, &a);
+    _badal_td_mul(&a, &a, sun + _BADAL_SUN_LOG);
+    _badal_td_exp(&a, &a);
+    return _badal_td_mul(r, &a, &cos_z);
+}
+
+# r = Gauss and Legendre's rule of 20 points for the sunlight over [a, a + width].
+fn _badal_sunlight_rule(r: *BadalTd, sun, a: *BadalTd, width: *BadalTd): i64 {
+    var half: BadalTd;
+    var mid: BadalTd;
+    var x: BadalTd;
+    var y: BadalTd;
+    var pair: BadalTd;
+    var sum: BadalTd;
+    _badal_td_mul_d(&half, width, 0.5);
+    _badal_td_add(&mid, a, &half);
+    _badal_td_set(&sum, 0.0);
+    var k = 0;
+    while (k < 10) {
+        _badal_td_mul(&x, &half, &_BADAL_TD_GAUSS + 48 * k);
+        _badal_td_sub(&y, &mid, &x);
+        _badal_td_add(&x, &mid, &x);
+        _badal_sunlight(&pair, sun, &x);
+        _badal_sunlight(&y, sun, &y);
+        _badal_td_add(&pair, &pair, &y);
+        _badal_td_mul(&pair, &pair, &_BADAL_TD_GAUSS + 48 * k + 24);
+        _badal_td_add(&sum, &sum, &pair);
+        k = k + 1;
+    }
+    return _badal_td_mul(r, &sum, &half);
+}
+
+# How close, as a share of the day's integral, the rule for a stretch and the rule for its halves must come: 2^-64.
+const _BADAL_SUNLIGHT_CLOSE = 0.00000000000000000005421010862427522;
+
+# The bits of 1e-300. Rules this near agree whatever the integral: under an air of next to no transmittance it is as
+# small as numbers go, and no two rules would come to a share of it.
+const _BADAL_SUNLIGHT_LEAST = 0x01A56E1FC2F8F359;
+
+# r = the integral of the sunlight over [a, a + width], whose rule gave `whole`. It is halved until the rule for the two
+# halves agrees with the rule for the whole to _BADAL_SUNLIGHT_CLOSE of `most`, the integral over all. The halves' rule
+# is the better of the two, so each stretch is out by less than that, and a day has some tens of them.
+fn _badal_sunlight_integral(r: *BadalTd, sun, a: *BadalTd, width: *BadalTd, whole: *BadalTd, most: f64, depth): i64 {
+    var half: BadalTd;
+    var mid: BadalTd;
+    var left: BadalTd;
+    var right: BadalTd;
+    var both: BadalTd;
+    var off: BadalTd;
+    _badal_td_mul_d(&half, width, 0.5);
+    _badal_td_add(&mid, a, &half);
+    _badal_sunlight_rule(&left, sun, a, &half);
+    _badal_sunlight_rule(&right, sun, &mid, &half);
+    _badal_td_add(&both, &left, &right);
+    _badal_td_sub(&off, &both, whole);
+    var apart: f64 = f64_abs(off.h);
+    if (depth == 0 || apart <= most * _BADAL_SUNLIGHT_CLOSE || load64(&apart) < _BADAL_SUNLIGHT_LEAST) {
+        return _badal_td_copy(r, &both);
+    }
+    _badal_sunlight_integral(&left, sun, a, &half, &left, most, depth - 1);
+    _badal_sunlight_integral(&right, sun, &mid, &half, &right, most, depth - 1);
+    return _badal_td_add(r, &left, &right);
+}
+
+# The day's clear-sky radiation (MJ/m²) on level ground at a latitude, for a transmittance τ of one air mass, held to
+# [0, 1]: ∫ 0.0820 d_r τ^m(z) cos z dt from sunrise to sunset, m the air mass above and the sun FAO-56's. A low sun
+# shines through more air, so it is less than τ times badal_extraterrestrial_radiation_daily, and just that for τ = 1.
+# A NaN for a latitude past a pole.
+#
+# UPSTREAM(L3): hisab's calc_integral_gauss_legendre takes and gives f64s.
+#must_use
+fn badal_clear_sky_insolation_daily(latitude_rad: f64, day_of_year, transmissivity: f64): f64 {
+    if ((f64_abs(latitude_rad) <= 1.5707963267948966) == 0 || transmissivity != transmissivity) { return F64_NAN; }
+    if (transmissivity >= 1.0) { return badal_extraterrestrial_radiation_daily(latitude_rad, day_of_year); }
+    var sun: f64[22];
+    _badal_fao_sun(&sun, latitude_rad, day_of_year);
+    if (load64(&sun + _BADAL_SUN_KIND) < 0 || transmissivity <= 0.0) { return 0.0; }
+    var log: *BadalTd = _badal_td_at(&sun, _BADAL_SUN_LOG);
+    _badal_td_set(log, transmissivity);
+    _badal_td_ln(log, log);
+    var zero: BadalTd;
+    var whole: BadalTd;
+    _badal_td_set(&zero, 0.0);
+    _badal_sunlight_rule(&whole, &sun, &zero, &sun + _BADAL_SUN_SET);
+    _badal_sunlight_integral(&whole, &sun, &zero, &sun + _BADAL_SUN_SET, &whole, whole.h, 40);
+    _badal_td_mul(&whole, &whole, &sun + _BADAL_SUN_SCALE);
+    _badal_td_mul_d(&whole, &whole, 2.0);
+    return _badal_td_round(&whole);
+}

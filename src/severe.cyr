@@ -1,0 +1,135 @@
+# severe.cyr — the composite parameters that say whether a storm may turn severe: supercells, tornadoes and derechos.
+
+# How great the threat is. Append-only, and in order.
+enum BadalThreatLevel {
+    BADAL_THREAT_NONE = 0;
+    BADAL_THREAT_MARGINAL = 1;                           # isolated severe weather possible
+    BADAL_THREAT_SLIGHT = 2;                             # scattered
+    BADAL_THREAT_ENHANCED = 3;                           # numerous severe storms likely
+    BADAL_THREAT_MODERATE = 4;                           # widespread severe weather expected
+    BADAL_THREAT_HIGH = 5;                               # widespread, long-lived and intense
+}
+
+# How many there are.
+const _BADAL_THREAT_LEVELS = 6;
+
+# The level's name, in JSON as well, or "Unknown".
+#must_use
+#pure
+fn badal_threat_level_name(level): cstring {
+    match level {
+        BADAL_THREAT_NONE => { return "None"; }
+        BADAL_THREAT_MARGINAL => { return "Marginal"; }
+        BADAL_THREAT_SLIGHT => { return "Slight"; }
+        BADAL_THREAT_ENHANCED => { return "Enhanced"; }
+        BADAL_THREAT_MODERATE => { return "Moderate"; }
+        BADAL_THREAT_HIGH => { return "High"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The Supercell Composite Parameter: (CAPE/1000)(SRH/50) times the shear over 20 m/s, 1 at most and 0 below 10 m/s. For
+# the most unstable CAPE (J/kg), the effective or 0-6 km bulk wind difference (m/s) and the effective or 0-3 km
+# helicity (m²/s²). Over 1 favours supercells. Thompson et al. (2004), as the Storm Prediction Center has it, without
+# the factor for the inhibition it now adds.
+#must_use
+fn badal_supercell_composite(cape: f64, shear_0_6km: f64, storm_relative_helicity: f64): f64 {
+    if (cape <= 0.0 || shear_0_6km < 10.0 || storm_relative_helicity <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_set(&r, shear_0_6km);
+    _badal_td_clamp(&r, &r, 0.0, 20.0);
+    _badal_td_mul_d(&r, &r, cape);
+    _badal_td_mul_d(&r, &r, storm_relative_helicity);
+    _badal_td_div_d(&r, &r, 1000000.0);
+    return _badal_td_round(&r);
+}
+
+# The Significant Tornado Parameter, fixed layer: (CAPE/1500)(SRH/150) times ((2000 - LCL)/1000), held to [0, 1], and
+# the 0-6 km bulk wind difference over 20 m/s, 1.5 at most and 0 below 12.5 m/s. For the surface-based CAPE (J/kg), the
+# 0-1 km helicity (m²/s²) and the condensation level's height (m). Over 1 favours strong tornadoes. Thompson et al.
+# (2003), without the inhibition's factor.
+#must_use
+fn badal_significant_tornado(cape: f64, bulk_wind_diff: f64, storm_relative_helicity: f64, lcl_height_m: f64): f64 {
+    if (cape <= 0.0 || bulk_wind_diff < 12.5 || storm_relative_helicity <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    var w: BadalTd;
+    _badal_td_sum_dd(&r, 2000.0, -lcl_height_m);
+    _badal_td_clamp(&r, &r, 0.0, 1000.0);
+    _badal_td_set(&w, bulk_wind_diff);
+    _badal_td_clamp(&w, &w, 0.0, 30.0);
+    _badal_td_mul(&r, &r, &w);
+    _badal_td_mul_d(&r, &r, cape);
+    _badal_td_mul_d(&r, &r, storm_relative_helicity);
+    _badal_td_div_d(&r, &r, 4500000000.0);               # 1500 × 1000 × 150 × 20
+    return _badal_td_round(&r);
+}
+
+# The Derecho Composite Parameter for a CAPE alone, the downdraft's taken as the 980 J/kg that makes its factor 1.
+#must_use
+fn badal_derecho_composite(cape: f64, shear_0_6km: f64, mean_wind_0_6km: f64): f64 {
+    return badal_derecho_composite_full(980.0, cape, shear_0_6km, mean_wind_0_6km);
+}
+
+# The Derecho Composite Parameter: (DCAPE/980)(CAPE/2000)(shear/20 kt)(mean wind/16 kt), for the downdraft's and the
+# most unstable CAPE (J/kg) and the 0-6 km shear and mean wind (m/s). A knot is 1852 m an hour. Over 2 favours a
+# derecho. Evans & Doswell (2001).
+#must_use
+fn badal_derecho_composite_full(dcape: f64, mucape: f64, shear_0_6km: f64, mean_wind_0_6km: f64): f64 {
+    if (dcape <= 0.0 || mucape <= 0.0 || shear_0_6km <= 0.0 || mean_wind_0_6km <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_prod_dd(&r, shear_0_6km, mean_wind_0_6km);
+    _badal_td_mul_d(&r, &r, dcape);
+    _badal_td_mul_d(&r, &r, mucape);
+    _badal_td_mul_d(&r, &r, 12960000.0);                 # 3600²
+    _badal_td_div_d(&r, &r, 2151235788800000.0);         # 980 × 2000 × 20 × 16 × 1852²
+    return _badal_td_round(&r);
+}
+
+# The bulk Richardson number: CAPE (J/kg) over half the square of the shear (m/s). 10 to 45 favours supercells. 0 for no
+# CAPE, or where half the square is below 2^-52.
+#must_use
+fn badal_bulk_richardson_number(cape: f64, bulk_shear: f64): f64 {
+    var d: BadalTd;
+    _badal_td_prod_dd(&d, bulk_shear, bulk_shear);
+    _badal_td_mul_d(&d, &d, 0.5);
+    if (_badal_td_lt_d(&d, _BADAL_EPSILON) == 1 || cape <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_set(&r, cape);
+    _badal_td_div(&r, &r, &d);
+    return _badal_td_round(&r);
+}
+
+# The energy-helicity index: CAPE (J/kg) × helicity (m²/s²)/160000. Over 1 favours tornadoes, over 2 strong ones.
+#must_use
+fn badal_energy_helicity_index(cape: f64, storm_relative_helicity: f64): f64 {
+    if (cape <= 0.0 || storm_relative_helicity <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_prod_dd(&r, cape, storm_relative_helicity);
+    _badal_td_div_d(&r, &r, 160000.0);
+    return _badal_td_round(&r);
+}
+
+# The threat for a Supercell Composite and a Significant Tornado Parameter: high over 8 or 4, moderate over 4 or 2,
+# enhanced over 2 or 1, slight over 1 and marginal over 0.5 by the first alone.
+#must_use
+fn badal_classify_threat(scp: f64, stp: f64): i64 {
+    if (stp > 4.0 || scp > 8.0) { return BADAL_THREAT_HIGH; }
+    if (stp > 2.0 || scp > 4.0) { return BADAL_THREAT_MODERATE; }
+    if (stp > 1.0 || scp > 2.0) { return BADAL_THREAT_ENHANCED; }
+    if (scp > 1.0) { return BADAL_THREAT_SLIGHT; }
+    if (scp > 0.5) { return BADAL_THREAT_MARGINAL; }
+    return BADAL_THREAT_NONE;
+}
+
+# Appends a threat level as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER for
+# a level there is none of, or BADAL_ERR_OUT_OF_MEMORY; on both `out` is as it was.
+fn badal_threat_level_to_json(value, out: *BadalBuf): i64 {
+    return _badal_json_write_variant(value, &badal_threat_level_name, _BADAL_THREAT_LEVELS, out);
+}
+
+# Reads the `n` bytes at `p` as the JSON of one into the word at `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_threat_level_from_json(out, p, n, err: *BadalError): i64 {
+    return _badal_json_read_variant(out, p, n, err, &badal_threat_level_name, _BADAL_THREAT_LEVELS);
+}

@@ -1,0 +1,221 @@
+# lift.tcyr — parcels lifted along the pseudo-adiabat, and the energy of convection: the rest of the crate's tests of
+# stability.rs.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+var warmth: f64[4] = { 243.15, 263.15, 283.15, 303.15 };
+
+# rust src/stability.rs: moist_lapse_rate_reference_value, moist_adiabat_slope_matches_lapse_rate
+# rust src/stability.rs: moist_lapse_rate_near_zero_c, moist_lapse_rate_warm, moist_lapse_rate_cold
+# rust src/stability.rs: moist_lapse_always_less_than_dry
+fn lapse_rates() {
+    test_group("the moist adiabatic lapse rate");
+    near(badal_moist_adiabatic_lapse_rate(273.15, 100000.0), 0.0065, 0.0002, "6.5 K/km at 0 °C and 1000 hPa");
+    inside(badal_moist_adiabatic_lapse_rate(273.15, 100000.0), 0.004, 0.008, "... or about it");
+    less(badal_moist_adiabatic_lapse_rate(303.15, 100000.0), 0.006, "less in warm air");
+    less(0.008, badal_moist_adiabatic_lapse_rate(243.15, 100000.0), "near the dry one in cold air");
+    var k = 0;
+    while (k < 4) {
+        var t: f64 = warmth[k];
+        var gamma: f64 = badal_moist_adiabatic_lapse_rate(t, 100000.0);
+        less(gamma, BADAL_DRY_ADIABATIC_LAPSE, "below the dry one");
+        # dT/d(ln P) = Γ R T/g, for the slope of the way over 2 Pa
+        badal_moist_adiabat_temperature(t, 100000.0, 100001.0, &out, 0);
+        var slope: f64 = out;
+        badal_moist_adiabat_temperature(t, 100000.0, 99999.0, &out, 0);
+        slope = ((slope - out) * 100000.0) / 2.0;
+        near(slope / ((gamma * BADAL_R_AIR * t) / BADAL_G), 1.0, 0.00000001, "the slope of the pseudo-adiabat");
+        k = k + 1;
+    }
+}
+
+# MetPy's test_moist_lapse: 293 K at 1000 hPa.
+var metpy: f64[8] = { 80000.0, 284.64, 60000.0, 272.81, 50000.0, 264.42, 40000.0, 252.91 };
+var levels: f64[4] = { 90000.0, 70000.0, 50000.0, 30000.0 };
+
+# Bolton (1980), eq. 43, for saturated air: its equivalent potential temperature.
+fn theta_e(t: f64, p: f64): f64 {
+    var es: f64 = badal_saturation_vapor_pressure(t - 273.15);
+    var r: f64 = (622.0 * es) / (p - es);
+    var a: f64 = f64_pow(100000.0 / p, 0.2854 * (1.0 - 0.00028 * r));
+    var b: f64 = f64_exp((3.376 / t - 0.00254) * r * (1.0 + 0.00081 * r));
+    return t * a * b;
+}
+
+# rust src/stability.rs: moist_adiabat_matches_metpy, moist_adiabat_conserves_bolton_theta_e
+# rust src/stability.rs: moist_adiabat_reversible_and_invalid
+fn pseudo_adiabat() {
+    test_group("the pseudo-adiabat");
+    var k = 0;
+    while (k < 4) {
+        badal_moist_adiabat_temperature(293.0, 100000.0, metpy[2 * k], &out, 0);
+        near(out, metpy[2 * k + 1], 0.02, "MetPy's");
+        badal_moist_adiabat_temperature(283.15, 100000.0, levels[k], &out, 0);
+        near(theta_e(out, levels[k]), theta_e(283.15, 100000.0), 1.0, "Bolton's θ_e is kept from 10 °C");
+        badal_moist_adiabat_temperature(293.15, 100000.0, levels[k], &out, 0);
+        near(theta_e(out, levels[k]), theta_e(293.15, 100000.0), 1.0, "... and from 20 °C");
+        k = k + 1;
+    }
+    badal_moist_adiabat_temperature(293.15, 100000.0, 50000.0, &out, 0);
+    var top: f64 = out;
+    badal_moist_adiabat_temperature(top, 50000.0, 100000.0, &out, 0);
+    near(out, 293.15, 0.000000000001, "up and down again");
+    assert_neq(badal_moist_adiabat_temperature(F64_NAN, 100000.0, 50000.0, &out, err), 0, "a NaN is refused");
+    assert_neq(badal_moist_adiabat_temperature(293.0, 0.0, 50000.0, &out, err), 0, "and no pressure");
+}
+
+# rust src/stability.rs: parcel_dry_below_lcl_moist_above, normand_wet_bulb_matches_metpy
+# rust src/stability.rs: lifted_index_from_surface_sign
+fn parcels() {
+    test_group("a parcel from the surface");
+    var l: BadalLcl;
+    badal_lifting_condensation_level_exact(&l, 30.0, 20.0, 100000.0, 0);
+    badal_parcel_temperature(30.0, 20.0, 100000.0, 90000.0, &out, 0);
+    near(badal_potential_temperature(out, 90000.0), badal_potential_temperature(303.15, 100000.0), 0.000000001,
+      "it keeps θ below the condensation level");
+    badal_parcel_temperature(30.0, 20.0, 100000.0, 50000.0, &out, 0);
+    var above: f64 = out;
+    badal_moist_adiabat_temperature(l.temperature_k, l.pressure_pa, 50000.0, &out, 0);
+    near(above, out, 0.000000000001, "it is on the pseudo-adiabat above it");
+    badal_parcel_temperature(30.0, 20.0, 100000.0, l.pressure_pa, &out, 0);
+    near(out, l.temperature_k, 0.000000001, "it has the level's temperature at it");
+    # Normand's rule: up to the level, and down again along the pseudo-adiabat, gives the wet bulb
+    badal_lifting_condensation_level_exact(&l, 25.0, 15.0, 100000.0, 0);
+    badal_moist_adiabat_temperature(l.temperature_k, l.pressure_pa, 100000.0, &out, 0);
+    near(out - 273.15, 18.3432, 0.02, "Normand's rule, by MetPy");
+    badal_lifted_index_from_surface(30.0, 22.0, 100000.0, -10.0, &out, 0);
+    var unstable: f64 = out;
+    badal_lifted_index_from_surface(30.0, 22.0, 100000.0, 5.0, &out, 0);
+    assert(unstable < 0.0 && out > 0.0, "a cold environment is unstable, a warm one stable");
+    near(out - unstable, 15.0, 0.000000000001, "... by their difference");
+}
+
+# The parcel of 30 °C and 20 °C every 2 hPa from 1000 to 200 hPa, which every sounding below is drawn around, and the
+# pressure of its condensation level.
+var p: f64[401];
+var parcel: f64[401];
+fn ascent(): f64 {
+    var l: BadalLcl;
+    badal_lifting_condensation_level_exact(&l, 30.0, 20.0, 100000.0, 0);
+    p[0] = 100000.0;
+    parcel[0] = 303.15;
+    var i = 1;
+    while (i < 401) {
+        p[i] = 100000.0 - 200.0 * f64_from(i);
+        badal_parcel_temperature(30.0, 20.0, 100000.0, p[i], &out, 0);
+        parcel[i] = out;
+        i = i + 1;
+    }
+    return l.pressure_pa;
+}
+
+# t = a sounding warmer than the parcel by `below` K under the condensation level and cooler by `above` K over it.
+var t: f64[401];
+fn sounding(lcl: f64, below: f64, above: f64): i64 {
+    t[0] = parcel[0];
+    var i = 1;
+    while (i < 401) {
+        if (p[i] > lcl) { t[i] = parcel[i] + below; } else { t[i] = parcel[i] - above; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# rust src/stability.rs: sounding_cape_cin_analytic, sounding_cape_cin_equilibrium_level
+# rust src/stability.rs: sounding_cin_with_superadiabatic_surface_layer
+# rust src/stability.rs: sounding_cape_counts_layer_buoyant_to_the_top, sounding_cape_cin_stable_and_invalid
+fn convection() {
+    test_group("the energy of convection");
+    var c: BadalCapeCin;
+    var lcl: f64 = ascent();
+    sounding(lcl, 0.5, 1.0);
+    assert_eq(badal_sounding_cape_cin(&p, &t, 401, 293.15, &c, 0), BADAL_ERR_NONE,
+      "1 K warmer above, 0.5 K colder below");
+    near(c.cape / (BADAL_R_AIR * f64_ln(lcl / 20000.0)), 1.0, 0.005, "... the energy gained, R ΔT ln");
+    near(c.cin / (BADAL_R_AIR * 0.5 * f64_ln(100000.0 / lcl)), 1.0, 0.05, "... and needed");
+    assert_eq(c.has_lfc, 1, "... there is free convection");
+    near(c.lfc_pressure_pa, lcl, 300.0, "... from the condensation level");
+    assert_eq(c.has_el, 0, "... still buoyant at the top");
+
+    sounding(lcl, 0.0, 1.0);
+    var i = 0;
+    while (i < 401) {
+        if (p[i] < 40000.0) { t[i] = t[i] + 3.0; }
+        i = i + 1;
+    }
+    badal_sounding_cape_cin(&p, &t, 401, 293.15, &c, 0);
+    assert_eq(c.has_el, 1, "colder above 400 hPa");
+    near(c.el_pressure_pa, 40000.0, 200.0, "... is where it ends");
+    near(c.cape / (BADAL_R_AIR * f64_ln(lcl / c.el_pressure_pa)), 1.0, 0.01, "... and the energy is up to there");
+
+    sounding(lcl, 1.0, 1.0);
+    i = 1;
+    while (i < 401) {
+        if (p[i] > 98000.0) { t[i] = t[i] - 2.0; }
+        i = i + 1;
+    }
+    badal_sounding_cape_cin(&p, &t, 401, 293.15, &c, 0);
+    near(c.cin / (BADAL_R_AIR * f64_ln(98000.0 / lcl)), 1.0, 0.05, "warm at the ground: only the cold layer counts");
+
+    sounding(lcl, 0.0, 1.0);
+    i = 0;
+    while (i < 401) {
+        if (p[i] <= 60000.0 && p[i] >= 50000.0) { t[i] = t[i] + 2.0; }
+        i = i + 1;
+    }
+    badal_sounding_cape_cin(&p, &t, 401, 293.15, &c, 0);
+    assert_eq(c.has_el, 0, "buoyant again to the top");
+    var both: f64 = f64_ln(lcl / 60000.0);
+    var second: f64 = f64_ln(50000.0 / 20000.0);
+    near(c.cape / (BADAL_R_AIR * (both + second)), 1.0, 0.01, "... and both layers count");
+}
+
+var few: f64[4] = { 100000.0, 85000.0, 70000.0, 50000.0 };
+var warm: f64[4] = { 300.0, 300.0, 300.0, 300.0 };
+var holed: f64[4] = { 300.0, 0.0, 300.0, 300.0 };
+
+# What a sounding cannot be. (The crate's test of slices of two lengths has no counterpart: there is one length.)
+fn refusals() {
+    test_group("soundings without convection, and none at all");
+    var c: BadalCapeCin;
+    assert_eq(badal_sounding_cape_cin(&few, &warm, 4, 290.0, &c, 0), BADAL_ERR_NONE, "warm to the top");
+    assert(c.cape == 0.0 && c.cin == 0.0 && c.has_lfc == 0, "... nothing rises");
+    assert_neq(badal_sounding_cape_cin(&few, &warm, 1, 290.0, &c, err), 0, "one level");
+    assert_neq(badal_sounding_cape_cin(&few, &warm, -4, 290.0, &c, err), 0, "a negative number of them");
+    holed[1] = F64_NAN;
+    assert_neq(badal_sounding_cape_cin(&few, &holed, 4, 290.0, &c, err), 0, "a NaN");
+    few[1] = 100000.0;
+    assert_neq(badal_sounding_cape_cin(&few, &warm, 4, 290.0, &c, err), 0, "a pressure that does not fall");
+}
+
+# A sounding's result as JSON: a level that is not there is null.
+fn json() {
+    test_group("the result as JSON");
+    var c: BadalCapeCin;
+    var d: BadalCapeCin;
+    memset(&c, 0, sizeof(BadalCapeCin));
+    c.cape = 1234.5;
+    c.has_lfc = 1;
+    c.lfc_pressure_pa = 85000.0;
+    badal_cape_cin_to_json(&c, text);
+    assert_eq(badal_cape_cin_from_json(&d, text.ptr, text.len, err), BADAL_ERR_NONE, "it is read back");
+    assert_eq(memeq(&c, &d, sizeof(BadalCapeCin)), 1, "... the same");
+    reads("{\"cape\":1234.5,\"cin\":0.0,\"lfc_pressure_pa\":85000.0,\"el_pressure_pa\":null}",
+      "as serde_json writes it");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    lapse_rates();
+    pseudo_adiabat();
+    parcels();
+    convection();
+    refusals();
+    json();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

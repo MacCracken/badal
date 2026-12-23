@@ -1,0 +1,291 @@
+# cloud.cyr — the kinds of cloud, and the lifting condensation level: how high air rises before its vapour condenses.
+
+# The kinds of cloud, in 1.x's order. Append-only, compared as integers.
+enum BadalCloudType {
+    BADAL_CLOUD_CUMULUS = 0;
+    BADAL_CLOUD_STRATUS = 1;
+    BADAL_CLOUD_CIRRUS = 2;
+    BADAL_CLOUD_CUMULONIMBUS = 3;
+    BADAL_CLOUD_STRATOCUMULUS = 4;
+    BADAL_CLOUD_ALTOSTRATUS = 5;
+    BADAL_CLOUD_ALTOCUMULUS = 6;
+    BADAL_CLOUD_NIMBOSTRATUS = 7;
+    BADAL_CLOUD_CIRROSTRATUS = 8;
+    BADAL_CLOUD_CIRROCUMULUS = 9;
+}
+
+# How many there are.
+const _BADAL_CLOUD_TYPES = 10;
+
+# The cloud's name, for people and in JSON, or "Unknown".
+#must_use
+#pure
+fn badal_cloud_type_name(kind): cstring {
+    match kind {
+        BADAL_CLOUD_CUMULUS => { return "Cumulus"; }
+        BADAL_CLOUD_STRATUS => { return "Stratus"; }
+        BADAL_CLOUD_CIRRUS => { return "Cirrus"; }
+        BADAL_CLOUD_CUMULONIMBUS => { return "Cumulonimbus"; }
+        BADAL_CLOUD_STRATOCUMULUS => { return "Stratocumulus"; }
+        BADAL_CLOUD_ALTOSTRATUS => { return "Altostratus"; }
+        BADAL_CLOUD_ALTOCUMULUS => { return "Altocumulus"; }
+        BADAL_CLOUD_NIMBOSTRATUS => { return "Nimbostratus"; }
+        BADAL_CLOUD_CIRROSTRATUS => { return "Cirrostratus"; }
+        BADAL_CLOUD_CIRROCUMULUS => { return "Cirrocumulus"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The lowest and highest altitude (m) of each kind's usual base.
+var _BADAL_CLOUD_BASES: f64[20] = {
+    500.0, 2000.0,
+    0.0, 2000.0,
+    6000.0, 12000.0,
+    500.0, 2000.0,
+    500.0, 2000.0,
+    2000.0, 6000.0,
+    2000.0, 6000.0,
+    500.0, 3000.0,
+    6000.0, 12000.0,
+    6000.0, 12000.0
+};
+
+# The lowest and the highest altitude (m) at which this cloud's base usually lies: `var low, high = …`. Zeros for a
+# kind that is not one.
+#must_use
+fn badal_cloud_type_typical_base_range(kind): (f64, f64) {
+    var low: f64 = 0.0;
+    var high: f64 = 0.0;
+    if (kind >= 0 && kind < _BADAL_CLOUD_TYPES) {
+        low = _BADAL_CLOUD_BASES[2 * kind];
+        high = _BADAL_CLOUD_BASES[2 * kind + 1];
+    }
+    return (low, high);
+}
+
+# 1 for a cloud that commonly rains or snows: a cumulonimbus, a nimbostratus, or a stratus, which drizzles.
+#must_use
+#pure
+fn badal_cloud_type_produces_precipitation(kind): i64 {
+    return kind == BADAL_CLOUD_CUMULONIMBUS || kind == BADAL_CLOUD_NIMBOSTRATUS || kind == BADAL_CLOUD_STRATUS;
+}
+
+# The height of a cumulus's base (m) by Espy's rule, 125 m for each °C between the temperature and the dew point. 0 for
+# a dew point above the temperature. badal_lifting_condensation_level_exact solves for it.
+#must_use
+fn badal_cloud_base_altitude(surface_temp_celsius: f64, dew_point_celsius: f64): f64 {
+    var r: BadalTd;
+    _badal_td_sum_dd(&r, surface_temp_celsius, -dew_point_celsius);
+    if (r.h < 0.0) { return 0.0; }
+    _badal_td_mul_d(&r, &r, 125.0);
+    return _badal_td_round(&r);
+}
+
+# The lifting condensation level (m) by the same rule.
+#must_use
+fn badal_lifting_condensation_level(temp_celsius: f64, dew_point_celsius: f64): f64 {
+    return badal_cloud_base_altitude(temp_celsius, dew_point_celsius);
+}
+
+# The lifting condensation level of a parcel lifted dry-adiabatically: its pressure (Pa), the parcel's temperature there
+# (K), and its height over where the parcel started (m).
+struct BadalLcl { pressure_pa: f64; temperature_k: f64; height_m: f64; }
+
+# A lifting condensation level as the formulas have it, a row of three triple-doubles: how far the temperature falls to
+# it (K), ln(P/P₀), and the temperature there (K).
+enum _BadalLclRow {
+    _BADAL_LCL_DROP = 0;
+    _BADAL_LCL_RISE = 24;
+    _BADAL_LCL_TEMPERATURE = 48;
+    _BADAL_LCL_SIZE = 9;                 # f64s
+}
+
+# What the drop's equation needs, a row of four: the spread between temperature and dew point, the temperature at the
+# start (K), and how far that and the dew point are over the pole of Bolton's formula.
+enum _BadalLclCase {
+    _BADAL_LCL_SPREAD = 0;
+    _BADAL_LCL_START = 24;
+    _BADAL_LCL_OVER = 48;
+    _BADAL_LCL_DEW = 72;
+}
+
+# The equation of the drop d, and its derivative at out + 24. The parcel's vapour keeps its share of the pressure,
+# so it is saturated where e_s(T₀ - d) = e_s(T_d) P/P₀ with P/P₀ = (1 - d/T₀)^(cp/R). In logarithms, the
+# difference of Bolton's exponents taken by hand so that a small drop comes out as well as a large one: a b (d -
+# spread)/((T_d + b)(T₀ + b - d)) + (cp/R) ln(1 - d/T₀) = 0, in °C over the pole.
+fn _badal_lcl_equation(of, d: *BadalTd, out): i64 {
+    var above: BadalTd;
+    var bend: BadalTd;
+    var v: BadalTd;
+    var w: BadalTd;
+    _badal_td_sub(&above, of + _BADAL_LCL_OVER, d);
+    _badal_td_mul(&w, &above, of + _BADAL_LCL_DEW);
+    _badal_td_div(&bend, &_BADAL_TD_MAGNUS_AB, &w);
+    _badal_td_sub(&w, d, of + _BADAL_LCL_SPREAD);
+    _badal_td_mul(&v, &bend, &w);
+    _badal_td_div(&w, d, of + _BADAL_LCL_START);
+    _badal_td_neg(&w, &w);
+    _badal_td_ln1p(&w, &w);
+    _badal_td_div(&w, &w, &_BADAL_TD_KAPPA);
+    _badal_td_add(out, &v, &w);
+    # the derivative: bend (1 + (d - spread)/above) - (cp/R)/(T₀ - d)
+    _badal_td_div(&v, &v, &above);
+    _badal_td_add(&v, &v, &bend);
+    _badal_td_sub(&w, of + _BADAL_LCL_START, d);
+    _badal_td_mul(&w, &w, &_BADAL_TD_KAPPA);
+    _badal_td_set(&bend, 1.0);
+    _badal_td_div(&w, &bend, &w);
+    return _badal_td_sub(out + 24, &v, &w);
+}
+
+# A start (K) past which the drop is not what is solved for: next to it the temperature there would lose its digits.
+const _BADAL_LCL_HOT = 1000.0;
+
+# The same equation for how far u the temperature at the level is over the pole, and its derivative at out + 24:
+# a b/(T_d + b) - a b/u - (cp/R) ln(T/T₀) = 0, with T = u + 29.65 K.
+fn _badal_lcl_hot_equation(of, u: *BadalTd, out): i64 {
+    var v: BadalTd;
+    var w: BadalTd;
+    _badal_td_div(&v, &_BADAL_TD_MAGNUS_AB, u);
+    _badal_td_div(&w, &_BADAL_TD_MAGNUS_AB, of + _BADAL_LCL_DEW);
+    _badal_td_sub(out, &w, &v);
+    _badal_td_div(out + 24, &v, u);
+    _badal_td_add(&v, u, &_BADAL_TD_MAGNUS_ZERO_K);
+    _badal_td_div(&w, &v, of + _BADAL_LCL_START);
+    _badal_td_ln(&w, &w);
+    _badal_td_div(&w, &w, &_BADAL_TD_KAPPA);
+    _badal_td_sub(out, out, &w);
+    _badal_td_mul(&v, &v, &_BADAL_TD_KAPPA);
+    _badal_td_set(&w, 1.0);
+    _badal_td_div(&w, &w, &v);
+    return _badal_td_sub(out + 24, out + 24, &w);
+}
+
+# Fills the row at `out` from the case `of`, for a start past _BADAL_LCL_HOT. Returns 1, or 0 when it does not settle.
+fn _badal_lcl_hot(out, of): i64 {
+    var u: BadalTd;
+    _badal_td_copy(&u, of + _BADAL_LCL_DEW);
+    if (u.h > 250.0) { _badal_td_set(&u, 250.0); }
+    if (_badal_td_root(&u, &_badal_lcl_hot_equation, of, of + _BADAL_LCL_OVER, &u) == 0) { return 0; }
+    var at: *BadalTd = _badal_td_at(out, _BADAL_LCL_TEMPERATURE);
+    var rise: *BadalTd = _badal_td_at(out, _BADAL_LCL_RISE);
+    _badal_td_add(at, &u, &_BADAL_TD_MAGNUS_ZERO_K);
+    _badal_td_sub(out + _BADAL_LCL_DROP, of + _BADAL_LCL_START, at);
+    _badal_td_div(rise, at, of + _BADAL_LCL_START);
+    _badal_td_ln(rise, rise);
+    _badal_td_div(rise, rise, &_BADAL_TD_KAPPA);
+    return 1;
+}
+
+# Puts the lifting condensation level's row at `out`, for a parcel at `start` K whose dew point is `dew` °C, `spread` K
+# below that, at a pressure (Pa). Returns BADAL_ERR_NONE, or the code for a parcel that has none.
+fn _badal_lcl_td(out, start: *BadalTd, dew: *BadalTd, spread: *BadalTd, pressure_pa: f64, err: *BadalError): i64 {
+    var e = _badal_check_pressure(pressure_pa, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    var at: *BadalTd = _badal_td_at(out, _BADAL_LCL_TEMPERATURE);
+    _badal_td_copy(at, start);
+    if (spread.h <= 0.0) {
+        _badal_td_set(out + _BADAL_LCL_DROP, 0.0);
+        _badal_td_set(out + _BADAL_LCL_RISE, 0.0);
+        return BADAL_ERR_NONE;
+    }
+    var text: f64 = _badal_td_round(dew);
+    var vapour: BadalTd;
+    _badal_saturation_td(&vapour, dew);
+    if (vapour.h == 0.0) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "a parcel with a dew point of {} °C has no vapor to condense",
+          load64(&text), 0);
+    }
+    if (_badal_td_lt_d(&vapour, pressure_pa) == 0) {
+        text = _badal_td_round(&vapour);
+        return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE, "{} Pa is not above the vapor pressure {} Pa",
+          load64(&pressure_pa),
+          load64(&text));
+    }
+    var of: f64[12];
+    _badal_td_copy(&of + _BADAL_LCL_SPREAD, spread);
+    _badal_td_copy(&of + _BADAL_LCL_START, start);
+    _badal_td_add(&of + _BADAL_LCL_DEW, dew, &_BADAL_TD_MAGNUS_B);
+    _badal_td_add(&of + _BADAL_LCL_OVER, &of + _BADAL_LCL_DEW, spread);
+    if (start.h > _BADAL_LCL_HOT) {
+        if (_badal_lcl_hot(out, &of) == 1) { return BADAL_ERR_NONE; }
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "the condensation level's equation did not settle", 0, 0);
+    }
+    var guess: BadalTd;
+    _badal_td_mul_d(&guess, spread, 1.21875);            # near the drop for air of every day
+    if (_badal_td_lt(&guess, &of + _BADAL_LCL_OVER) == 0) { _badal_td_mul_d(&guess, &of + _BADAL_LCL_OVER, 0.984375); }
+    if (_badal_td_root(out + _BADAL_LCL_DROP, &_badal_lcl_equation, &of, &of + _BADAL_LCL_OVER, &guess) == 0) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "the condensation level's equation did not settle", 0, 0);
+    }
+    var rise: *BadalTd = _badal_td_at(out, _BADAL_LCL_RISE);
+    _badal_td_div(rise, out + _BADAL_LCL_DROP, start);
+    _badal_td_neg(rise, rise);
+    _badal_td_ln1p(rise, rise);
+    _badal_td_div(rise, rise, &_BADAL_TD_KAPPA);
+    _badal_td_sub(at, start, out + _BADAL_LCL_DROP);
+    return BADAL_ERR_NONE;
+}
+
+# The same for a temperature and a dew point in °C, with the start's temperature (K) at `start`.
+fn _badal_lcl_celsius(out, start: *BadalTd, temp_celsius: f64, dew_point_celsius: f64, pressure_pa: f64,
+  err: *BadalError): i64 {
+    if ((temp_celsius > -273.15 && f64_is_finite(temp_celsius) == 1 && f64_is_finite(dew_point_celsius) == 1) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_TEMPERATURE,
+          "LCL needs finite temperatures above absolute zero, got {} °C / {} °C",
+          load64(&temp_celsius), load64(&dew_point_celsius));
+    }
+    var dew: BadalTd;
+    var spread: BadalTd;
+    _badal_kelvin_td(start, temp_celsius);
+    _badal_td_set(&dew, dew_point_celsius);
+    _badal_td_sum_dd(&spread, temp_celsius, -dew_point_celsius);
+    return _badal_lcl_td(out, start, &dew, &spread, pressure_pa, err);
+}
+
+# Puts the lifting condensation level at `out`: the parcel rises dry-adiabatically, keeping its potential temperature
+# and its mixing ratio, until its dew point is its temperature. The root itself, not one within a tolerance. A dew point
+# at or above the temperature puts it at the start. Returns BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not
+# finite or at or below absolute zero, or a dew point that is not finite; BADAL_ERR_INVALID_PRESSURE for a pressure that
+# is not finite or not above 0 and the vapour pressure; and BADAL_ERR_COMPUTATION for a dew point at or below the pole
+# of Bolton's formula, -243.5 °C, where the air has no vapour.
+fn badal_lifting_condensation_level_exact(out: *BadalLcl, temp_celsius: f64, dew_point_celsius: f64, pressure_pa: f64,
+  err: *BadalError): i64 {
+    var row: f64[9];
+    var start: BadalTd;
+    var e = _badal_lcl_celsius(&row, &start, temp_celsius, dew_point_celsius, pressure_pa, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    var r: BadalTd;
+    _badal_td_exp(&r, &row + _BADAL_LCL_RISE);
+    _badal_td_mul_d(&r, &r, pressure_pa);
+    out.pressure_pa = _badal_td_round(&r);
+    out.temperature_k = _badal_td_round(&row + _BADAL_LCL_TEMPERATURE);
+    _badal_td_mul(&r, &row + _BADAL_LCL_DROP, &_BADAL_TD_CP_OVER_G);
+    out.height_m = _badal_td_round(&r);
+    return BADAL_ERR_NONE;
+}
+
+# ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Appends a cloud type as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER for a
+# kind there is none of, or BADAL_ERR_OUT_OF_MEMORY; on both `out` is as it was.
+fn badal_cloud_type_to_json(value, out: *BadalBuf): i64 {
+    return _badal_json_write_variant(value, &badal_cloud_type_name, _BADAL_CLOUD_TYPES, out);
+}
+
+# Reads the `n` bytes at `p` as the JSON of one into the word at `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_cloud_type_from_json(out, p, n, err: *BadalError): i64 {
+    return _badal_json_read_variant(out, p, n, err, &badal_cloud_type_name, _BADAL_CLOUD_TYPES);
+}
+
+# BadalLcl's fields for the JSON codecs.
+const _BADAL_LCL_SHAPE = "pressure_pa\0temperature_k\0height_m\0";
+
+# Appends the level as JSON to `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with `out` as it was.
+fn badal_lcl_to_json(lcl: *BadalLcl, out: *BadalBuf): i64 { return _badal_json_put_record(out, lcl, _BADAL_LCL_SHAPE); }
+
+# Reads the `n` bytes at `p` as the JSON of a level into `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or
+# BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_lcl_from_json(out: *BadalLcl, p, n, err: *BadalError): i64 { return _badal_json_read_record(out,
+      _BADAL_LCL_SHAPE, p, n, err); }

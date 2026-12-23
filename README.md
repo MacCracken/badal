@@ -2,55 +2,80 @@
 
 > **Badal** (Hindi/Urdu: बादल — cloud) — weather and atmospheric modeling engine for [AGNOS](https://github.com/MacCracken/agnosticos)
 
-Complete meteorology library: ISA atmosphere, pressure systems, moisture/humidity, cloud classification, wind dynamics, atmospheric stability, precipitation, radiation budget, mesoscale phenomena, severe weather indices, and integration with [pravash](https://github.com/MacCracken/pravash) (fluid dynamics) and [ushma](https://github.com/MacCracken/ushma) (thermodynamics). Built on [hisab](https://github.com/MacCracken/hisab) for math.
+Complete meteorology library in [Cyrius](https://github.com/MacCracken/cyrius): ISA atmosphere, pressure systems, moisture/humidity, cloud classification, wind dynamics, atmospheric stability, precipitation, radiation budget, mesoscale phenomena, severe weather indices, and integration with [pravash](https://github.com/MacCracken/pravash) (fluid dynamics) and [ushma](https://github.com/MacCracken/ushma) (thermodynamics). Built on [hisab](https://github.com/MacCracken/hisab) for math.
+
+**Every number is within 1 ulp of the exact value of its formula, and has the same bits on every target.** The limit is one for all functions and has no exceptions ([ADR 002](docs/adr/002-one-error-limit.md)). It is checked against 500-bit arithmetic on x86_64, aarch64 and Windows. The limit is about arithmetic: a model documented as simplified is computed to 1 ulp and is as simplified as it was.
 
 ## Features
 
-| Feature | Default | Description |
-|---------|---------|-------------|
-| `atmosphere` | always | 7-layer ISA / US76 to 84.852 km, AtmosphericState, virtual/potential temp, exact pressure/density altitude |
-| `pressure` | always | Barometric formula, PGF, geostrophic wind, MSLP reduction, QNH (ICAO) |
-| `moisture` | always | Saturation VP (Bolton), dew point, humidity, heat index (NWS), wet bulb (Stull; psychrometric) |
-| `cloud` | always | 10 CloudType variants, cloud base, LCL (rule of thumb and exact) |
-| `wind` | always | Coriolis, wind chill, Beaufort (WMO), thermal wind, direction, log profile |
-| `stability` | always | Parcel ascent (pseudo-adiabat), sounding CAPE/CIN, lapse rates, lifted/K/TT indices, Brunt-Väisälä |
-| `precipitation` | always | Rain rate, 7 precip types, WMO intensity, snow SLR, freezing level |
-| `radiation` | always | Solar geometry, irradiance, FAO-56 R_a, daily clear-sky insolation, longwave, net radiation, DTR, day length |
-| `mesoscale` | always | Sea/land breeze, katabatic/anabatic, valley wind, UHI, canyon |
-| `severe` | always | SCP, STP (SPC), DCP (Evans & Doswell), BRN, EHI, ThreatLevel |
-| `fluids` | opt-in | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), flood modeling |
-| `thermo` | opt-in | Ushma coupling: surface energy balance, FAO-56 ET₀, heat fluxes |
-| `soorat-compat` | opt-in | Render-ready cloud, wind, precipitation and ISA cross-section grids; seeded cloud-cover and turbulence fields |
-| `logging` | opt-in | Structured tracing via `BADAL_LOG` env var |
+| Module | Bundle | What it has |
+|--------|--------|-------------|
+| `atmosphere` | `badal` | 7-layer ISA / US76 to 84.852 km, `BadalAtmosphericState`, virtual/potential temp, exact pressure/density altitude |
+| `pressure` | `badal` | Barometric formula, PGF, geostrophic wind, MSLP reduction, QNH (ICAO) |
+| `moisture` | `badal` | Saturation VP (Bolton), dew point, humidity, heat index (NWS), wet bulb (Stull; psychrometric) |
+| `cloud` | `badal` | 10 cloud types, cloud base, LCL (rule of thumb and exact) |
+| `wind` | `badal` | Coriolis, wind chill, Beaufort (WMO), thermal wind, direction, log profile |
+| `stability` | `badal` | Parcel ascent (pseudo-adiabat), sounding CAPE/CIN, lapse rates, lifted/K/TT indices, Brunt-Väisälä |
+| `precipitation` | `badal` | Rain rate, 7 precip types, WMO intensity, snow SLR, freezing level |
+| `radiation` | `badal` | Solar geometry, irradiance, FAO-56 R_a, daily clear-sky insolation, longwave, net radiation, DTR, day length |
+| `mesoscale` | `badal` | Sea/land breeze, katabatic/anabatic, valley wind, UHI, canyon |
+| `severe` | `badal` | SCP, STP (SPC), DCP (Evans & Doswell), BRN, EHI, threat level |
+| `bridge` | `badal` | Primitive values for pavan, goonj, prakash and vanaspati |
+| `soorat` | `badal` | Render-ready cloud, wind, precipitation and ISA cross-section grids; seeded cloud-cover and turbulence fields |
+| `thermal` | `badal-thermo` | Ushma coupling: surface energy balance, FAO-56 ET₀, heat fluxes |
+| `coupling` | `badal-fluids` | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), flood modeling |
+| `logging` | `-D BADAL_LOGGING` | Warnings through sakshi, at the level of `BADAL_LOG` |
 
 ## Quick Start
 
 ```toml
-[dependencies]
-badal = "1"
+[deps]
+stdlib = ["alloc", "fmt", "string", "syscalls"]
+
+[deps.badal]
+git = "https://github.com/MacCracken/badal.git"
+tag = "2.0.0"
+modules = ["dist/badal.cyr"]
 ```
 
-```rust
-use badal::{atmosphere, moisture, wind, precipitation, radiation};
+```cyrius
+fn main(): i64 {
+    alloc_init();
+    var state: BadalAtmosphericState;
+    badal_atmospheric_state_at_altitude(&state, 3000.0);
+    fmt_float(state.temperature_k, 2);                                                       # 268.65 K
 
-let state = atmosphere::AtmosphericState::at_altitude(3000.0);
-println!("T={:.1}K, P={:.0}Pa", state.temperature_k(), state.pressure_pa());
+    var dew: f64 = 0.0;
+    if (badal_dew_point(25.0, 60.0, &dew) == 0) { return 1; }                                # 16.71 °C
+    var rate: f64 = badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, 2000.0);                       # 8.94 mm/h
+    var day: f64 = badal_day_length(0.7853981633974483, badal_solar_declination(172));       # 15.43 h
+    var force = badal_beaufort_scale(15.0);                                                  # 7
+    return 0;
+}
 
-let dp = moisture::dew_point(25.0, 60.0).unwrap();
-let rate = precipitation::rain_rate(badal::CloudType::Cumulonimbus, 2000.0);
-let day = radiation::day_length(45.0_f64.to_radians(), radiation::solar_declination(172));
-let b = wind::beaufort_scale(15.0); // 7 (High wind)
+var status = main();
+sys_exit_group(status);
 ```
+
+[docs/examples/basic.cyr](docs/examples/basic.cyr) is a program to run. Coming from the Rust crate: [migration guide](docs/guides/migration-2.0.md).
 
 ## Building
 
 ```sh
-cargo build
-cargo test --all-features   # 390 tests (382 unit + 7 integration + 1 doc)
-make bench                  # 50 criterion benchmarks (+4 behind `fluids` / `thermo` / `soorat-compat`)
+cyrius deps                    # fills lib/
+cyrius test                    # 13 suites, 1,045 assertions
+cyrius bench                   # the crate's 54 benches
+bash scripts/gates.sh          # everything: the truth on three targets, the suites on five builds, fuzzing; needs g++, MPFR, qemu and wine
 ```
 
-MSRV: Rust 1.100 (edition 2024).
+Cyrius 6.7.24, pinned in `cyrius.cyml`.
+
+## Documents
+
+- [Mathematical reference](docs/architecture/math.md): every formula, coefficient and source
+- [Where 1.1.1 and the exact values differ](docs/development/conflicts.md), with both values
+- [What it costs](docs/benchmarks-rust-v-cyrius.md): the crate's times and these
+- [Architecture](docs/architecture/overview.md), [decisions](docs/adr/README.md), [roadmap](docs/development/roadmap.md)
 
 ## Consumers
 

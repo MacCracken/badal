@@ -1,0 +1,320 @@
+# atmosphere.cyr — the standard atmosphere (ICAO Doc 7488; U.S. Standard Atmosphere, 1976) and the validated state of
+# the air at a point.
+#
+# Altitudes are geopotential metres, as in the standard's tables; badal_geopotential_altitude and
+# badal_geometric_altitude convert. The seven layers reach from sea level to 84.852 km. Below sea level the
+# troposphere's gradient goes on (the tables start at -5 km), and above 84.852 km the air stays at 186.946 K. A boundary
+# belongs to the layer below it. A NaN altitude gives a NaN.
+
+# What each layer's row of _BADAL_TD_ISA holds, by place.
+enum _BadalIsaColumn {
+    _BADAL_ISA_HEIGHT = 0;
+    _BADAL_ISA_TEMPERATURE = 1;
+    _BADAL_ISA_LAPSE = 2;
+    _BADAL_ISA_PRESSURE = 3;
+    _BADAL_ISA_DENSITY = 4;
+    _BADAL_ISA_POWER = 5;                # of T/T_b in P/P_b; in an isothermal layer, the rate of the exponential (1/m)
+    _BADAL_ISA_INVERSE = 6;              # its inverse
+    _BADAL_ISA_DENSITY_INVERSE = 7;      # the inverse power of the density
+}
+
+# A column of layer i.
+#must_use
+fn _badal_isa(i, column): *BadalTd { return &_BADAL_TD_ISA + 24 * (8 * i + column); }
+
+# The layer that holds the geopotential altitude h.
+#must_use
+fn _badal_isa_layer(h: *BadalTd): i64 {
+    var i = 0;
+    while (i + 1 < _BADAL_ISA_LAYERS && _badal_td_lt(_badal_isa(i + 1, _BADAL_ISA_HEIGHT), h) == 1) { i = i + 1; }
+    return i;
+}
+
+# r = the standard temperature at h (K).
+fn _badal_isa_temperature_td(r: *BadalTd, h: *BadalTd): i64 {
+    var i = _badal_isa_layer(h);
+    var lapse: *BadalTd = _badal_isa(i, _BADAL_ISA_LAPSE);
+    if (lapse.h == 0.0 && h.h == h.h) { return _badal_td_copy(r, _badal_isa(i, _BADAL_ISA_TEMPERATURE)); }
+    _badal_td_sub(r, h, _badal_isa(i, _BADAL_ISA_HEIGHT));
+    _badal_td_mul(r, r, lapse);
+    return _badal_td_add(r, r, _badal_isa(i, _BADAL_ISA_TEMPERATURE));
+}
+
+# r = the standard pressure at h (Pa).
+fn _badal_isa_pressure_td(r: *BadalTd, h: *BadalTd): i64 {
+    var i = _badal_isa_layer(h);
+    var lapse: *BadalTd = _badal_isa(i, _BADAL_ISA_LAPSE);
+    if (lapse.h == 0.0) {
+        _badal_td_sub(r, h, _badal_isa(i, _BADAL_ISA_HEIGHT));
+        _badal_td_mul(r, r, _badal_isa(i, _BADAL_ISA_POWER));
+        _badal_td_exp(r, r);
+    } else {
+        _badal_isa_temperature_td(r, h);
+        _badal_td_div(r, r, _badal_isa(i, _BADAL_ISA_TEMPERATURE));
+        _badal_td_pow(r, r, _badal_isa(i, _BADAL_ISA_POWER));
+    }
+    return _badal_td_mul(r, r, _badal_isa(i, _BADAL_ISA_PRESSURE));
+}
+
+# r = the altitude (m) at which the standard atmosphere has the value x, above 0, in `column`: the inverse, layer by
+# layer, of the pressure or the density, whose inverse power is in the column `power`.
+fn _badal_isa_altitude_td(r: *BadalTd, x: *BadalTd, column, power): i64 {
+    var i = 0;                           # the highest layer whose base has at least x
+    while (i + 1 < _BADAL_ISA_LAYERS && _badal_td_lt(x, _badal_isa(i + 1, column)) == 1) { i = i + 1; }
+    var lapse: *BadalTd = _badal_isa(i, _BADAL_ISA_LAPSE);
+    _badal_td_div(r, x, _badal_isa(i, column));
+    _badal_td_ln(r, r);
+    _badal_td_mul(r, r, _badal_isa(i, power));
+    if (lapse.h != 0.0) {
+        _badal_td_exp(r, r);             # T/T_b
+        _badal_td_add_d(r, r, -1.0);
+        _badal_td_mul(r, r, _badal_isa(i, _BADAL_ISA_TEMPERATURE));
+        _badal_td_div(r, r, lapse);
+    }
+    return _badal_td_add(r, r, _badal_isa(i, _BADAL_ISA_HEIGHT));
+}
+
+# The standard temperature (K) at a geopotential altitude: 288.15 K at sea level, falling 6.5 K/km to 216.65 K at 11 km,
+# constant to 20 km, rising 1 K/km to 32 km and 2.8 K/km to 270.65 K at 47 km, constant to 51 km, then falling 2.8 K/km
+# to 71 km and 2 K/km to 186.946 K at 84.852 km.
+#must_use
+fn badal_standard_temperature(altitude_m: f64): f64 {
+    var r: BadalTd;
+    _badal_td_set(&r, altitude_m);
+    _badal_isa_temperature_td(&r, &r);
+    return _badal_td_round(&r);
+}
+
+# The standard pressure (Pa) at a geopotential altitude: P_b (T/T_b)^(-g/(L R)) in a layer with a gradient L, and P_b
+# e^(-g(h - h_b)/(R T_b)) in one without.
+#must_use
+fn badal_standard_pressure(altitude_m: f64): f64 {
+    var h: BadalTd;
+    var r: BadalTd;
+    _badal_td_set(&h, altitude_m);
+    _badal_isa_pressure_td(&r, &h);
+    return _badal_td_round(&r);
+}
+
+# The standard density (kg/m³) at a geopotential altitude: P/(R T).
+#must_use
+fn badal_standard_density(altitude_m: f64): f64 {
+    var h: BadalTd;
+    var p: BadalTd;
+    var t: BadalTd;
+    _badal_td_set(&h, altitude_m);
+    _badal_isa_pressure_td(&p, &h);
+    _badal_isa_temperature_td(&t, &h);
+    _badal_td_mul(&t, &t, &_BADAL_TD_R_AIR);
+    _badal_td_div(&p, &p, &t);
+    return _badal_td_round(&p);
+}
+
+# The geopotential altitude (m) of a geometric one above mean sea level: r₀z/(r₀ + z). Geometric 86 km is 84 852 m.
+# A NaN at or below the Earth's centre, z ≤ -r₀.
+#must_use
+fn badal_geopotential_altitude(geometric_m: f64): f64 {
+    if (geometric_m <= -BADAL_EARTH_RADIUS) { return F64_NAN; }
+    var r: BadalTd;
+    var d: BadalTd;
+    _badal_td_prod_dd(&r, BADAL_EARTH_RADIUS, geometric_m);
+    _badal_td_sum_dd(&d, BADAL_EARTH_RADIUS, geometric_m);
+    _badal_td_div(&r, &r, &d);
+    return _badal_td_round(&r);
+}
+
+# The geometric altitude (m) of a geopotential one: r₀h/(r₀ - h). A NaN for h ≥ r₀, which no finite altitude
+# reaches.
+#must_use
+fn badal_geometric_altitude(geopotential_m: f64): f64 {
+    if (geopotential_m >= BADAL_EARTH_RADIUS) { return F64_NAN; }
+    var r: BadalTd;
+    var d: BadalTd;
+    _badal_td_prod_dd(&r, BADAL_EARTH_RADIUS, geopotential_m);
+    _badal_td_sum_dd(&d, BADAL_EARTH_RADIUS, -geopotential_m);
+    _badal_td_div(&r, &r, &d);
+    return _badal_td_round(&r);
+}
+
+# r = the density of dry air: P/(R T).
+fn _badal_air_density_td(r: *BadalTd, pressure_pa: f64, temperature_k: f64): i64 {
+    var p: BadalTd;
+    _badal_td_mul_d(r, &_BADAL_TD_R_AIR, temperature_k);
+    _badal_td_set(&p, pressure_pa);
+    return _badal_td_div(r, &p, r);
+}
+
+# The density of dry air (kg/m³) by the ideal gas law, P/(R T). 0 for a temperature at or below absolute zero.
+#must_use
+fn badal_air_density(pressure_pa: f64, temperature_k: f64): f64 {
+    if (temperature_k <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_air_density_td(&r, pressure_pa, temperature_k);
+    return _badal_td_round(&r);
+}
+
+# The virtual temperature (K), at which dry air would be as dense as this moist air: T (1 + 0.608 q), q the specific
+# humidity (kg/kg).
+#must_use
+fn badal_virtual_temperature(temperature_k: f64, specific_humidity: f64): f64 {
+    var r: BadalTd;
+    _badal_td_mul_d(&r, &_BADAL_TD_VIRTUAL, specific_humidity);
+    _badal_td_add_d(&r, &r, 1.0);
+    _badal_td_mul_d(&r, &r, temperature_k);
+    return _badal_td_round(&r);
+}
+
+# r = the potential temperature (K).
+fn _badal_potential_temperature_td(r: *BadalTd, temperature_k: f64, pressure_pa: f64): i64 {
+    var p: BadalTd;
+    _badal_td_set(&p, pressure_pa);
+    _badal_td_set(r, 100000.0);
+    _badal_td_div(r, r, &p);
+    _badal_td_pow(r, r, &_BADAL_TD_KAPPA);
+    return _badal_td_mul_d(r, r, temperature_k);
+}
+
+# The potential temperature (K), the parcel's if it is brought to 1000 hPa adiabatically: T (P₀/P)^(R/cp). 0 for a
+# pressure at or below 0.
+#must_use
+fn badal_potential_temperature(temperature_k: f64, pressure_pa: f64): f64 {
+    if (pressure_pa <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_potential_temperature_td(&r, temperature_k, pressure_pa);
+    return _badal_td_round(&r);
+}
+
+# The pressure altitude (geopotential m): where the standard atmosphere has this pressure, the inverse of
+# badal_standard_pressure in every layer. Negative above the standard's sea-level pressure; 0 for a pressure at or below
+# 0.
+#must_use
+fn badal_pressure_altitude(pressure_pa: f64): f64 {
+    if (pressure_pa <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    var p: BadalTd;
+    _badal_td_set(&p, pressure_pa);
+    _badal_isa_altitude_td(&r, &p, _BADAL_ISA_PRESSURE, _BADAL_ISA_INVERSE);
+    return _badal_td_round(&r);
+}
+
+# The density altitude (geopotential m): where the standard atmosphere has the density of dry air at this pressure and
+# temperature. At the standard's own temperature it is the pressure altitude. 0 for a pressure or a temperature at or
+# below 0.
+#must_use
+fn badal_density_altitude(pressure_pa: f64, temperature_k: f64): f64 {
+    if (temperature_k <= 0.0 || pressure_pa <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    var rho: BadalTd;
+    _badal_air_density_td(&rho, pressure_pa, temperature_k);
+    _badal_isa_altitude_td(&r, &rho, _BADAL_ISA_DENSITY, _BADAL_ISA_DENSITY_INVERSE);
+    return _badal_td_round(&r);
+}
+
+# ── the state of the air ────────────────────────────────────────────────────────────────────────────────────────────
+
+# The air at a point: its temperature (K), pressure (Pa), relative humidity (%) and altitude (m).
+# badal_atmospheric_state_new makes one that is checked; the functions that take one count on that.
+struct BadalAtmosphericState { temperature_k: f64; pressure_pa: f64; humidity_percent: f64; altitude_m: f64; }
+
+# Puts the state at `out`. The temperature must be finite and above absolute zero, the pressure finite and not negative,
+# the humidity in [0, 100] and the altitude finite; otherwise the code of the first that is not, and `out` is as it was.
+fn badal_atmospheric_state_new(out: *BadalAtmosphericState, temperature_k: f64, pressure_pa: f64, humidity_percent: f64,
+  altitude_m: f64, err: *BadalError): i64 {
+    var e = _badal_check_kelvin(temperature_k, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    if (f64_is_finite(pressure_pa) == 0 || pressure_pa < 0.0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE, "{} Pa is not a finite, non-negative pressure",
+          load64(&pressure_pa), 0);
+    }
+    if (f64_is_finite(humidity_percent) == 0 || humidity_percent < 0.0 || humidity_percent > 100.0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_HUMIDITY, "{}% is outside [0, 100]", load64(&humidity_percent), 0);
+    }
+    if (f64_is_finite(altitude_m) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_ALTITUDE, "{} m is not finite", load64(&altitude_m), 0);
+    }
+    out.temperature_k = temperature_k;
+    out.pressure_pa = pressure_pa;
+    out.humidity_percent = humidity_percent;
+    out.altitude_m = altitude_m;
+    return BADAL_ERR_NONE;
+}
+
+# The standard's sea level, at 50 % relative humidity. Returns BADAL_ERR_NONE.
+fn badal_atmospheric_state_sea_level(out: *BadalAtmosphericState): i64 {
+    return badal_atmospheric_state_at_altitude(out, 0.0);
+}
+
+# The standard atmosphere at a geopotential altitude, at 50 % relative humidity. The altitude must be finite: a NaN or
+# an infinity gives a state that badal_atmospheric_state_new would refuse. Returns BADAL_ERR_NONE.
+fn badal_atmospheric_state_at_altitude(out: *BadalAtmosphericState, altitude_m: f64): i64 {
+    out.temperature_k = badal_standard_temperature(altitude_m);
+    out.pressure_pa = badal_standard_pressure(altitude_m);
+    out.humidity_percent = 50.0;
+    out.altitude_m = altitude_m;
+    return BADAL_ERR_NONE;
+}
+
+# The temperature (K).
+#must_use
+fn badal_atmospheric_state_temperature_k(s: *BadalAtmosphericState): f64 { return s.temperature_k; }
+
+# The pressure (Pa).
+#must_use
+fn badal_atmospheric_state_pressure_pa(s: *BadalAtmosphericState): f64 { return s.pressure_pa; }
+
+# The relative humidity (%).
+#must_use
+fn badal_atmospheric_state_humidity_percent(s: *BadalAtmosphericState): f64 { return s.humidity_percent; }
+
+# The altitude (m).
+#must_use
+fn badal_atmospheric_state_altitude_m(s: *BadalAtmosphericState): f64 { return s.altitude_m; }
+
+# The density of the air as dry air (kg/m³).
+#must_use
+fn badal_atmospheric_state_density(s: *BadalAtmosphericState): f64 { return badal_air_density(s.pressure_pa,
+      s.temperature_k); }
+
+# The temperature (°C).
+#must_use
+fn badal_atmospheric_state_temperature_celsius(s: *BadalAtmosphericState): f64 {
+    var r: BadalTd;
+    _badal_celsius_td(&r, s.temperature_k);
+    return _badal_td_round(&r);
+}
+
+# 1 when a and b are equal field by field, as Rust's `==` has it: a NaN equals nothing.
+#must_use
+fn badal_atmospheric_state_eq(a: *BadalAtmosphericState, b: *BadalAtmosphericState): i64 {
+    if ((a.temperature_k == b.temperature_k && a.pressure_pa == b.pressure_pa) == 0) { return 0; }
+    return a.humidity_percent == b.humidity_percent && a.altitude_m == b.altitude_m;
+}
+
+# BadalAtmosphericState's fields for the JSON codecs.
+const _BADAL_STATE_SHAPE = "temperature_k\0pressure_pa\0humidity_percent\0altitude_m\0";
+
+# Appends the state as JSON to `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with `out` as it was.
+fn badal_atmospheric_state_to_json(s: *BadalAtmosphericState, out: *BadalBuf): i64 {
+    return _badal_json_put_record(out, s, _BADAL_STATE_SHAPE);
+}
+
+# Reads the `n` bytes at `p` as the JSON of a state into `out`, and checks it as badal_atmospheric_state_new does.
+# Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in
+# `err`, which may be 0.
+fn badal_atmospheric_state_from_json(out: *BadalAtmosphericState, p, n, err: *BadalError): i64 {
+    var x: f64[_BADAL_JSON_CELLS];
+    var e = _badal_json_read_record(&x, _BADAL_STATE_SHAPE, p, n, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    if (badal_atmospheric_state_new(out, x[0], x[1], x[2], x[3],
+        err) != BADAL_ERR_NONE) { return _badal_json_invalid(err); }
+    return BADAL_ERR_NONE;
+}
+
+# r = x K in °C.
+fn _badal_celsius_td(r: *BadalTd, x: f64): i64 {
+    _badal_td_neg(r, &_BADAL_TD_KELVIN);
+    return _badal_td_add_d(r, r, x);
+}
+
+# r = x °C in K.
+fn _badal_kelvin_td(r: *BadalTd, x: f64): i64 { return _badal_td_add_d(r, &_BADAL_TD_KELVIN, x); }

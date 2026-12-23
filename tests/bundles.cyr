@@ -1,0 +1,40 @@
+# bundles.cyr — a program that takes the library as others do: the three bundles of dist/, and the two libraries that
+# two of them stand on. scripts/gates.sh builds and runs it on each target.
+
+include "dist/badal.cyr"
+include "lib/ushma.cyr"
+include "dist/badal-thermo.cyr"
+include "lib/pravash.cyr"
+include "dist/badal-fluids.cyr"
+
+# Prints an f64's bits.
+fn show(what: cstring, x: f64): i64 {
+    print(what, strlen(what));
+    print_num(load64(&x));
+    return println("");
+}
+
+fn main(): i64 {
+    alloc_init();
+    #ifdef BADAL_LOGGING
+    badal_log_init();
+    #endif
+    show("standard temperature at 5 km ", badal_standard_temperature(5000.0));
+    var state: BadalAtmosphericState;
+    if (badal_atmospheric_state_new(&state, 298.15, 101325.0, 50.0, 0.0, 0) != BADAL_ERR_NONE) { return 1; }
+    show("reference evapotranspiration ", badal_penman_monteith_et0(&state, 15.0, 0.0, 2.0));
+    var room: PvFluidGrid[1];
+    var grid: *PvFluidGrid = &room;
+    var answer, refusal = PvFluidGrid_new(8, 8, 1000.0, grid);
+    if (answer == Err) { return 2; }
+    var u: f64 = 10.0;
+    store64(grid.vx.data, load64(&u));
+    if (badal_apply_coriolis(grid, 0.785, 3600.0) != BADAL_ERR_NONE) { return 3; }
+    show("the wind an hour on ", load64(grid.vx.data));
+    PvFluidGrid_drop(grid);
+    println("badal's bundles: core, thermo and fluids");
+    return 0;
+}
+
+var status = main();
+sys_exit_group(status);

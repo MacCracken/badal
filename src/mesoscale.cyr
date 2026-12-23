@@ -1,0 +1,116 @@
+# mesoscale.cyr — winds that land and slopes make for themselves, and the warmth of a city. All are simple scalings.
+
+# √(g h ΔT/T) times √factor, for a depth or a drop h.
+#must_use
+fn _badal_buoyant_speed(factor: f64, h: *BadalTd, dt: *BadalTd, t: *BadalTd): f64 {
+    var r: BadalTd;
+    _badal_td_mul(&r, h, dt);
+    _badal_td_mul(&r, &r, &_BADAL_TD_G);
+    _badal_td_mul_d(&r, &r, factor);
+    _badal_td_div(&r, &r, t);
+    _badal_td_sqrt(&r, &r);
+    return _badal_td_round(&r);
+}
+
+# The speed of the breeze (m/s) between land and sea at two temperatures (K), for the depth of its circulation (m):
+# √(g h |ΔT|/T̄). Above 0 it blows from the sea, over warmer land. 0 for a mean temperature or a depth at or below
+# 0.
+#must_use
+fn badal_sea_land_breeze(land_temp_k: f64, sea_temp_k: f64, boundary_layer_depth_m: f64): f64 {
+    var mean: BadalTd;
+    var dt: BadalTd;
+    var h: BadalTd;
+    _badal_td_sum_dd(&mean, land_temp_k, sea_temp_k);
+    if (mean.h <= 0.0 || boundary_layer_depth_m <= 0.0) { return 0.0; }
+    _badal_td_mul_d(&mean, &mean, 0.5);
+    _badal_td_sum_dd(&dt, land_temp_k, -sea_temp_k);
+    _badal_td_abs(&dt, &dt);
+    _badal_td_set(&h, boundary_layer_depth_m);
+    var speed: f64 = _badal_buoyant_speed(1.0, &h, &dt, &mean);
+    if (land_temp_k < sea_temp_k) { return -speed; }
+    return speed;
+}
+
+# How far inland a sea breeze's front has come (km) after so many hours, at half the breeze's speed (m/s): 1.8 V t.
+#must_use
+fn badal_sea_breeze_penetration_km(breeze_speed_ms: f64, elapsed_hours: f64): f64 {
+    if (breeze_speed_ms <= 0.0 || elapsed_hours <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_prod_dd(&r, breeze_speed_ms, elapsed_hours);
+    _badal_td_mul_d(&r, &r, 9.0);
+    _badal_td_div_d(&r, &r, 5.0);
+    return _badal_td_round(&r);
+}
+
+# The speed (m/s) of cold air draining down a slope: √(2 g L |sin s| ΔT/T) for the slope's angle (rad) and length
+# (m), how much colder than its surroundings the air is, and their temperature (K). 0 for a length, a deficit or a
+# temperature at or below 0.
+#must_use
+fn badal_katabatic_wind(slope_angle_rad: f64, slope_length_m: f64, temp_deficit_k: f64, env_temp_k: f64): f64 {
+    if (env_temp_k <= 0.0 || temp_deficit_k <= 0.0 || slope_length_m <= 0.0) { return 0.0; }
+    var s: BadalTd;
+    var c: BadalTd;
+    var dt: BadalTd;
+    var t: BadalTd;
+    _badal_td_sincos_d(&s, &c, slope_angle_rad);
+    _badal_td_abs(&s, &s);
+    _badal_td_mul_d(&s, &s, slope_length_m);
+    _badal_td_set(&dt, temp_deficit_k);
+    _badal_td_set(&t, env_temp_k);
+    return _badal_buoyant_speed(2.0, &s, &dt, &t);
+}
+
+# The speed (m/s) of air rising along a slope that the sun has warmed by temp_excess_k: badal_katabatic_wind, the other
+# way.
+#must_use
+fn badal_anabatic_wind(slope_angle_rad: f64, slope_length_m: f64, temp_excess_k: f64, env_temp_k: f64): f64 {
+    return badal_katabatic_wind(slope_angle_rad, slope_length_m, temp_excess_k, env_temp_k);
+}
+
+# The phase of the wind in a valley at a solar time (h), from -1, down the valley at 3:00, to 1, up it at 15:00:
+# -cos(2π (t - 3)/24).
+#must_use
+fn badal_valley_wind_phase(solar_hour: f64): f64 {
+    var a: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    _badal_td_sum_dd(&a, f64_fmod(solar_hour, 24.0), -3.0);
+    _badal_td_sincos_part(&s, &c, &a, 6.0);
+    _badal_td_neg(&c, &c);
+    return _badal_td_round(&c);
+}
+
+# How much warmer a city is than its surroundings (K), from its population, the wind (m/s) and the cloud cover, held to
+# [0, 1]: (P/10000)^0.27 × (1 - 0.6 n)/(1 + 0.3 (V - 0.5)), the last as if calm up to 0.5 m/s. A rough rule on the
+# power Oke found (1973); it is not his equation, and gives less for a large city.
+#must_use
+fn badal_urban_heat_island(population: f64, wind_speed_ms: f64, cloud_fraction: f64): f64 {
+    if (population <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    var w: BadalTd;
+    _badal_td_set(&r, population);
+    _badal_td_div_d(&r, &r, 10000.0);
+    _badal_td_pow(&r, &r, &_BADAL_TD_CITY_POWER);
+    _badal_td_set(&w, cloud_fraction);
+    _badal_td_clamp(&w, &w, 0.0, 1.0);
+    _badal_td_mul_d(&w, &w, -6.0);
+    _badal_td_add_d(&w, &w, 10.0);
+    _badal_td_mul(&r, &r, &w);
+    _badal_td_sum_dd(&w, wind_speed_ms, -0.5);
+    if (w.h < 0.0) { _badal_td_set(&w, 0.0); }
+    _badal_td_mul_d(&w, &w, 3.0);
+    _badal_td_add_d(&w, &w, 10.0);
+    _badal_td_div(&r, &r, &w);
+    return _badal_td_round(&r);
+}
+
+# The same in a street from which only a fraction of the sky, held to [0, 1], is seen: ΔT (1 + (1 - fraction)).
+#must_use
+fn badal_canyon_temperature_excess(uhi_intensity: f64, sky_view_factor: f64): f64 {
+    var r: BadalTd;
+    _badal_td_set(&r, sky_view_factor);
+    _badal_td_clamp(&r, &r, 0.0, 1.0);
+    _badal_td_rsub_d(&r, 2.0, &r);
+    _badal_td_mul_d(&r, &r, uhi_intensity);
+    return _badal_td_round(&r);
+}

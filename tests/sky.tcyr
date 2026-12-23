@@ -1,0 +1,334 @@
+# sky.tcyr — the sun, the winds of a place, severe weather and the conversions for other libraries: the crate's tests
+# of radiation.rs, mesoscale.rs, severe.rs and bridge.rs.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+const HALF_PI = 1.5707963267948966;
+
+# rust src/radiation.rs: declination_summer_solstice, declination_winter_solstice, declination_equinox, hour_angle_noon
+# rust src/radiation.rs: hour_angle_morning, hour_angle_afternoon, zenith_at_noon_equator_equinox, zenith_below_horizon
+# rust src/radiation.rs: zenith_high_latitude_summer
+fn sun() {
+    test_group("where the sun is");
+    near(badal_solar_declination(172), rad(23.44), rad(2.0), "the summer solstice");
+    near(badal_solar_declination(355), rad(-23.44), rad(2.0), "the winter solstice");
+    near(badal_solar_declination(80), 0.0, rad(2.0), "the equinox");
+    same(badal_hour_angle(12.0), 0.0, "noon");
+    less(badal_hour_angle(6.0), 0.0, "the morning");
+    less(0.0, badal_hour_angle(18.0), "the afternoon");
+    near(badal_solar_zenith_angle(0.0, 0.0, 0.0), 0.0, 0.01, "overhead at the equator's equinox");
+    less(HALF_PI, badal_solar_zenith_angle(0.0, 0.0, 3.141592653589793), "below the horizon at midnight");
+    less(badal_solar_zenith_angle(rad(65.0), rad(23.44), 0.0), rad(50.0), "65° N at a summer's noon");
+}
+
+# rust src/radiation.rs: clear_sky_irradiance_noon, clear_sky_irradiance_below_horizon, clear_sky_irradiance_at_angle
+# rust src/radiation.rs: cloud_attenuation_clear, cloud_attenuation_overcast, cloud_attenuation_partial
+# rust src/radiation.rs: longwave_emission_earth_surface, longwave_emission_zero_temp, atmospheric_longwave_typical
+# rust src/radiation.rs: atmospheric_longwave_zero_temp, net_radiation_daytime_positive
+# rust src/radiation.rs: net_radiation_nighttime_negative
+fn radiation() {
+    test_group("radiation");
+    var tau: f64 = BADAL_CLEAR_SKY_TRANSMISSIVITY;
+    near(badal_clear_sky_irradiance(0.0, tau), 1361.0 * 0.75, 1.0, "a sun overhead");
+    same(badal_clear_sky_irradiance(2.0, tau), 0.0, "a sun that is down");
+    near(badal_clear_sky_irradiance(rad(60.0), tau), 1361.0 * 0.375, 1.0, "half at 60°");
+    same(badal_cloud_attenuated_irradiance(1000.0, 0.0), 1000.0, "no clouds");
+    inside(badal_cloud_attenuated_irradiance(1000.0, 1.0), 200.0, 300.0, "an overcast sky lets a quarter by");
+    inside(badal_cloud_attenuated_irradiance(1000.0, 0.5), 800.0, 1000.0, "half a sky of cloud most of it");
+    inside(badal_longwave_emission(0.95, 288.15), 350.0, 400.0, "what the ground radiates");
+    same(badal_longwave_emission(1.0, 0.0), 0.0, "... at 0 K nothing");
+    inside(badal_atmospheric_longwave(BADAL_ATMOSPHERIC_EMISSIVITY, 288.15), 250.0, 350.0, "what the air sends down");
+    same(badal_atmospheric_longwave(0.75, 0.0), 0.0, "... at 0 K nothing");
+    near(badal_net_radiation(800.0, 0.2, 300.0, 390.0), 550.0, 1.0, "a day's net radiation");
+    less(badal_net_radiation(0.0, 0.3, 280.0, 350.0), 0.0, "a night's");
+}
+
+# rust src/radiation.rs: diurnal_range_clear_sky, diurnal_range_clouds_damp, diurnal_range_negative_radiation
+# rust src/radiation.rs: equilibrium_temperature_earth, equilibrium_temperature_no_albedo
+# rust src/radiation.rs: equilibrium_temperature_full_albedo
+fn warmth() {
+    test_group("the day's range and the planet's temperature");
+    inside(badal_diurnal_temperature_range(500.0, 0.0), 5.0, 15.0, "a clear day");
+    less(badal_diurnal_temperature_range(500.0, 0.8), badal_diurnal_temperature_range(500.0, 0.0), "a cloudy one");
+    same(badal_diurnal_temperature_range(-100.0, 0.0), 0.0, "no sun");
+    near(badal_equilibrium_temperature(BADAL_SOLAR_CONSTANT, BADAL_EARTH_ALBEDO), 255.0, 3.0, "the Earth's 255 K");
+    less(255.0, badal_equilibrium_temperature(BADAL_SOLAR_CONSTANT, 0.0), "warmer were it black");
+    same(badal_equilibrium_temperature(BADAL_SOLAR_CONSTANT, 1.0), 0.0, "0 K were it white");
+}
+
+# A latitude (°), and a day of the year.
+var places: f64[10] = { -20.0, 246.0, 0.0, 80.0, 45.0, 172.0, 45.0, 355.0, 75.0, 172.0 };
+
+# rust src/radiation.rs: extraterrestrial_radiation_fao_example_8, extraterrestrial_radiation_polar
+# rust src/radiation.rs: clear_sky_insolation_unit_transmittance_is_ra, clear_sky_insolation_air_mass_attenuation
+# rust src/radiation.rs: air_mass_reference_values
+fn insolation() {
+    test_group("a day's sunlight");
+    near(badal_extraterrestrial_radiation_daily(rad(-20.0), 246), 32.2, 0.05, "FAO-56, example 8");
+    same(badal_extraterrestrial_radiation_daily(rad(80.0), 355), 0.0, "none in the polar night");
+    less(40.0, badal_extraterrestrial_radiation_daily(rad(80.0), 172), "much under the midnight sun");
+    var k = 0;
+    while (k < 5) {
+        var phi: f64 = rad(places[2 * k]);
+        var day = f64_to(places[2 * k + 1]);
+        near(badal_clear_sky_insolation_daily(phi, day, 1.0) / badal_extraterrestrial_radiation_daily(phi, day), 1.0,
+          0.000000000001, "a perfectly clear air lets it all by");
+        k = k + 1;
+    }
+    var all: f64 = badal_extraterrestrial_radiation_daily(rad(45.0), 172);
+    var q: f64 = badal_clear_sky_insolation_daily(rad(45.0), 172, 0.75);
+    inside(q, 0.5625 * all, 0.75 * all, "every hour passes one air mass or more");
+    less(q, badal_clear_sky_insolation_daily(rad(45.0), 172, 0.8), "a clearer air lets more by");
+    same(badal_clear_sky_insolation_daily(rad(45.0), 172, 0.0), 0.0, "an opaque one nothing");
+    same(badal_clear_sky_insolation_daily(rad(80.0), 355, 0.75), 0.0, "nothing in the polar night");
+    near(badal_air_mass(0.0), 1.0, 0.001, "one air mass overhead");
+    near(badal_air_mass(rad(60.0)), 2.0, 0.01, "two at 60°");
+    near(badal_air_mass(rad(90.0)), 37.9, 0.2, "38 at the horizon");
+}
+
+# rust src/radiation.rs: day_length_equinox, day_length_summer_high_latitude, day_length_midnight_sun
+# rust src/radiation.rs: day_length_polar_night, sunrise_sunset_equinox, sunrise_sunset_symmetry
+fn days() {
+    test_group("the length of the day");
+    near(badal_day_length(0.0, 0.0), 12.0, 0.1, "12 h at the equinox");
+    less(20.0, badal_day_length(rad(70.0), rad(23.44)), "over 20 h at 70° N in summer");
+    same(badal_day_length(rad(80.0), rad(23.44)), 24.0, "the midnight sun");
+    same(badal_day_length(rad(80.0), rad(-23.44)), 0.0, "the polar night");
+    var up, down = badal_sunrise_sunset(rad(45.0), 0.0);
+    near(up, 6.0, 0.1, "it rises at 6");
+    near(down, 18.0, 0.1, "... and sets at 18");
+    var rise, set = badal_sunrise_sunset(rad(40.0), rad(10.0));
+    near(rise + set, 24.0, 0.01, "as long before noon as after it");
+}
+
+# rust src/mesoscale.rs: sea_breeze_land_warmer, land_breeze_sea_warmer, no_breeze_equal_temps
+# rust src/mesoscale.rs: breeze_increases_with_contrast, breeze_zero_depth, penetration_distance_typical
+# rust src/mesoscale.rs: penetration_zero_inputs, katabatic_wind_typical, katabatic_zero_deficit
+# rust src/mesoscale.rs: katabatic_steeper_is_faster, anabatic_equals_katabatic_same_params
+# rust src/mesoscale.rs: valley_wind_phase_afternoon_upvalley, valley_wind_phase_night_downvalley
+# rust src/mesoscale.rs: valley_wind_phase_transition
+fn breezes() {
+    test_group("the winds of a place");
+    inside(badal_sea_land_breeze(298.0, 293.0, 1000.0), 2.0, 15.0, "a sea breeze");
+    less(badal_sea_land_breeze(283.0, 293.0, 1000.0), 0.0, "a land breeze");
+    same(badal_sea_land_breeze(293.0, 293.0, 1000.0), 0.0, "neither");
+    less(badal_sea_land_breeze(295.0, 293.0, 1000.0), badal_sea_land_breeze(303.0, 293.0, 1000.0),
+      "more for more contrast");
+    same(badal_sea_land_breeze(303.0, 293.0, 0.0), 0.0, "none without depth");
+    inside(badal_sea_breeze_penetration_km(5.0, 6.0), 40.0, 60.0, "54 km inland after 6 h");
+    same(badal_sea_breeze_penetration_km(0.0, 6.0), 0.0, "none without wind");
+    same(badal_sea_breeze_penetration_km(5.0, 0.0), 0.0, "... or time");
+    var ten: f64 = rad(10.0);
+    inside(badal_katabatic_wind(ten, 2000.0, 5.0, 280.0), 3.0, 15.0, "cold air down a slope");
+    same(badal_katabatic_wind(ten, 2000.0, 0.0, 280.0), 0.0, "none if it is not cold");
+    less(badal_katabatic_wind(rad(5.0), 2000.0, 5.0, 280.0), badal_katabatic_wind(rad(20.0), 2000.0, 5.0, 280.0),
+      "steeper is faster");
+    same(badal_anabatic_wind(ten, 2000.0, 3.0, 290.0), badal_katabatic_wind(ten, 2000.0, 3.0, 290.0), "up as down");
+    less(0.5, badal_valley_wind_phase(14.0), "up the valley in the afternoon");
+    less(badal_valley_wind_phase(3.0), -0.5, "down it before dawn");
+    near(badal_valley_wind_phase(9.0), 0.0, 0.3, "turning at 9");
+    near(badal_valley_wind_phase(21.0), 0.0, 0.3, "... and at 21");
+}
+
+# rust src/mesoscale.rs: uhi_large_city, uhi_small_town, uhi_zero_population, uhi_wind_reduces
+# rust src/mesoscale.rs: uhi_wind_factor_is_continuous, uhi_clouds_reduce, canyon_open_field, canyon_narrow_amplifies
+# rust src/mesoscale.rs: canyon_minimum_svf
+fn cities() {
+    test_group("cities");
+    inside(badal_urban_heat_island(1000000.0, 1.0, 0.0), 2.0, 8.0, "a large city");
+    less(badal_urban_heat_island(10000.0, 1.0, 0.0), 2.0, "a small town");
+    same(badal_urban_heat_island(0.0, 5.0, 0.0), 0.0, "nobody");
+    less(badal_urban_heat_island(500000.0, 10.0, 0.0), badal_urban_heat_island(500000.0, 0.5, 0.0), "wind lowers it");
+    near(badal_urban_heat_island(500000.0, 0.500000001, 0.0), badal_urban_heat_island(500000.0, 0.5, 0.0), 0.00000001,
+      "... with no jump");
+    less(badal_urban_heat_island(500000.0, 2.0, 0.8), badal_urban_heat_island(500000.0, 2.0, 0.0), "clouds lower it");
+    same(badal_canyon_temperature_excess(5.0, 1.0), 5.0, "an open field");
+    less(5.0, badal_canyon_temperature_excess(5.0, 0.3), "a narrow street is warmer");
+    same(badal_canyon_temperature_excess(5.0, 0.0), 10.0, "... twice as much at the most");
+}
+
+# rust src/severe.rs: scp_typical_supercell, scp_weak_environment, scp_zero_cape, scp_zero_shear, scp_zero_srh
+# rust src/severe.rs: scp_spc_shear_term, stp_tornado_favorable, stp_high_lcl_unfavorable, stp_low_lcl_favorable
+# rust src/severe.rs: stp_zero_inputs, stp_spc_reference_values
+fn supercells() {
+    test_group("supercells and tornadoes");
+    less(2.0, badal_supercell_composite(2000.0, 40.0, 200.0), "a supercell's air");
+    less(badal_supercell_composite(500.0, 10.0, 30.0), 1.0, "a weak one");
+    same(badal_supercell_composite(0.0, 25.0, 200.0), 0.0, "no energy");
+    same(badal_supercell_composite(2000.0, 0.0, 200.0), 0.0, "no shear");
+    same(badal_supercell_composite(2000.0, 25.0, 0.0), 0.0, "no helicity");
+    same(badal_supercell_composite(2000.0, 9.9, 200.0), 0.0, "nothing below 10 m/s of shear");
+    same(badal_supercell_composite(2000.0, 15.0, 200.0), 6.0, "the shear's part of 20 m/s");
+    same(badal_supercell_composite(2000.0, 20.0, 200.0), 8.0, "... all of it");
+    same(badal_supercell_composite(2000.0, 40.0, 200.0), 8.0, "... and no more");
+    less(2.0, badal_significant_tornado(3000.0, 20.0, 300.0, 800.0), "a tornado's air");
+    same(badal_significant_tornado(3000.0, 20.0, 300.0, 2000.0), 0.0, "none with a high condensation level");
+    less(badal_significant_tornado(2000.0, 15.0, 200.0, 1500.0), badal_significant_tornado(2000.0, 15.0, 200.0, 500.0),
+      "more with a low one");
+    same(badal_significant_tornado(0.0, 15.0, 200.0, 500.0), 0.0, "no energy");
+    same(badal_significant_tornado(2000.0, 0.0, 200.0, 500.0), 0.0, "no wind");
+    same(badal_significant_tornado(2000.0, 15.0, 0.0, 500.0), 0.0, "no helicity");
+    same(badal_significant_tornado(1500.0, 20.0, 150.0, 500.0), 1.0, "1 at the norm of each part");
+    same(badal_significant_tornado(1500.0, 12.4, 150.0, 500.0), 0.0, "no wind part below 12.5 m/s");
+    same(badal_significant_tornado(1500.0, 40.0, 150.0, 500.0), 1.5, "... and 1.5 at the most");
+    same(badal_significant_tornado(1500.0, 20.0, 150.0, 1500.0), 0.5, "half with the level at 1500 m");
+}
+
+# rust src/severe.rs: dcp_derecho_favorable, dcp_weak_wind, dcp_evans_doswell_units, dcp_zero_inputs
+# rust src/severe.rs: brn_supercell_range, brn_multicell, brn_zero_shear, brn_zero_cape, ehi_tornado_favorable
+# rust src/severe.rs: ehi_zero_inputs, threat_none, threat_marginal, threat_slight, threat_enhanced, threat_moderate
+# rust src/severe.rs: threat_high, threat_ordering, threat_display, threat_serde_roundtrip
+fn severe() {
+    test_group("derechos, indices and the threat");
+    less(2.0, badal_derecho_composite(2000.0, 25.0, 20.0), "a derecho's air");
+    less(badal_derecho_composite(2000.0, 25.0, 5.0), 2.0, "little wind");
+    var knot: f64 = 1852.0 / 3600.0;
+    near(badal_derecho_composite_full(980.0, 2000.0, 20.0 * knot, 16.0 * knot), 1.0, 0.000000000000001,
+      "1 at the norm of each part, in knots");
+    same(badal_derecho_composite(3000.0, 20.0, 15.0), badal_derecho_composite_full(980.0, 3000.0, 20.0, 15.0),
+      "the short form is the full one with 980 J/kg");
+    same(badal_derecho_composite_full(0.0, 2000.0, 20.0, 15.0), 0.0, "no downdraught");
+    same(badal_derecho_composite(0.0, 25.0, 20.0), 0.0, "no energy");
+    same(badal_derecho_composite(2000.0, 0.0, 20.0), 0.0, "no shear");
+    same(badal_derecho_composite(2000.0, 25.0, 0.0), 0.0, "no wind");
+    same(badal_bulk_richardson_number(2000.0, 20.0), 10.0, "a supercell's Richardson number");
+    less(45.0, badal_bulk_richardson_number(3000.0, 5.0), "a multicell's");
+    same(badal_bulk_richardson_number(2000.0, 0.0), 0.0, "no shear");
+    same(badal_bulk_richardson_number(0.0, 20.0), 0.0, "no energy");
+    same(badal_energy_helicity_index(2000.0, 200.0), 2.5, "energy and helicity");
+    same(badal_energy_helicity_index(0.0, 200.0), 0.0, "no energy");
+    same(badal_energy_helicity_index(2000.0, 0.0), 0.0, "no helicity");
+    assert_eq(badal_classify_threat(0.3, 0.0), BADAL_THREAT_NONE, "none");
+    assert_eq(badal_classify_threat(0.7, 0.0), BADAL_THREAT_MARGINAL, "marginal");
+    assert_eq(badal_classify_threat(1.5, 0.5), BADAL_THREAT_SLIGHT, "slight");
+    assert_eq(badal_classify_threat(2.5, 1.5), BADAL_THREAT_ENHANCED, "enhanced");
+    assert_eq(badal_classify_threat(5.0, 0.5), BADAL_THREAT_MODERATE, "moderate");
+    assert_eq(badal_classify_threat(9.0, 5.0), BADAL_THREAT_HIGH, "high");
+    assert_gt(BADAL_THREAT_HIGH, BADAL_THREAT_MODERATE, "they are in order");
+    assert_gt(BADAL_THREAT_MODERATE, BADAL_THREAT_NONE, "... all of them");
+    assert_streq(badal_threat_level_name(BADAL_THREAT_ENHANCED), "Enhanced", "a name");
+    assert_streq(badal_threat_level_name(BADAL_THREAT_HIGH), "High", "... and another");
+    var back = 0;
+    badal_threat_level_to_json(BADAL_THREAT_MODERATE, text);
+    assert_eq(badal_threat_level_from_json(&back, text.ptr, text.len, err), BADAL_ERR_NONE, "it is read back");
+    assert_eq(back, BADAL_THREAT_MODERATE, "... the same");
+    reads("\"Moderate\"", "as serde_json writes it");
+}
+
+# rust src/bridge.rs: isa_sea_level, isa_10km, viscosity_sea_level, wind_profile_basic, speed_of_sound_standard
+# rust src/bridge.rs: rayleigh_sea_level, rayleigh_decreases_with_altitude, cloud_cover_clear, cloud_cover_overcast
+# rust src/bridge.rs: cloud_cover_split_sums_to_one, growing_conditions_summer, growing_conditions_night
+# rust src/bridge.rs: frost_risk_warm, frost_risk_cold_winter, frost_risk_nan_is_zero, frost_risk_cold_summer
+fn bridges() {
+    test_group("numbers for other libraries");
+    var rho, t, p = badal_altitude_to_isa(0.0);
+    assert(f64_abs(t - 288.15) < 0.01 && f64_abs(p - 101325.0) < 1.0, "the air at sea level");
+    near(rho, 1.225, 0.01, "... and its density");
+    var rho10, t10, p10 = badal_altitude_to_isa(10000.0);
+    assert(t10 < 230.0 && rho10 < 0.5 && p10 < p, "the air at 10 km");
+    near(badal_altitude_to_viscosity(0.0), 0.00001789, 0.000001, "the viscosity at sea level");
+    near(badal_wind_at_height(10.0, 10.0, 10.0, 0.03), 10.0, 0.1, "the wind at the same height");
+    near(badal_atmosphere_to_speed_of_sound(20.0, 50.0), 344.0, 1.0, "the speed of sound");
+    same(badal_altitude_to_rayleigh_scale(0.0), 1.0, "the whole air is above sea level");
+    near(badal_altitude_to_rayleigh_scale(10000.0), 0.2609, 0.0001, "26.1 % is above 10 km");
+    less(badal_altitude_to_rayleigh_scale(20000.0), badal_altitude_to_rayleigh_scale(10000.0), "less above 20 km");
+    var k = -4;
+    while (k <= 8) {
+        var direct, diffuse = badal_cloud_cover_to_radiation_split(f64_from(k) * 0.25);
+        near(direct + diffuse, 1.0, 0.000000000001, "the parts of the light are all of it");
+        assert(direct >= 0.0 && diffuse >= 0.0, "... neither below 0");
+        k = k + 1;
+    }
+    var clear, scattered = badal_cloud_cover_to_radiation_split(0.0);
+    assert(clear > 0.9 && scattered < 0.15, "a clear sky's is direct");
+    var little, most = badal_cloud_cover_to_radiation_split(1.0);
+    assert(little < 0.15 && most > 0.85, "an overcast sky's is not");
+    var at3, rest3 = badal_cloud_cover_to_radiation_split(0.3);
+    var at6, rest6 = badal_cloud_cover_to_radiation_split(0.6);
+    assert(at6 < at3 && rest6 > rest3, "less of it is direct under more cloud");
+    var temp, rain, solar = badal_atmosphere_to_growing_conditions(298.15, 0.0, 60.0);
+    assert(f64_abs(temp - 25.0) < 0.01 && rain == 0.0 && solar > 500.0, "a summer's day for a plant");
+    var cool, none, dark = badal_atmosphere_to_growing_conditions(288.15, 0.0, -10.0);
+    assert(f64_abs(cool - 15.0) < 0.01 && none == 0.0 && dark == 0.0, "a night");
+    same(badal_frost_risk(10.0, 180), 0.0, "no frost in the warmth");
+    less(0.5, badal_frost_risk(-5.0, 15), "frost in winter");
+    inside(badal_frost_risk(-2.0, 180), 0.0, 0.5, "less in summer");
+    same(badal_frost_risk(F64_NAN, 15), 0.0, "none for a NaN");
+}
+
+# ISO 9613-2:1996, table 2 (dB/km): a temperature (°C), a humidity (%), and the octaves from 63 Hz to 8 kHz.
+var octaves: f64[60] = {
+    10.0, 70.0, 0.1, 0.4, 1.0, 1.9, 3.7, 9.7, 32.8, 117.0,
+    20.0, 70.0, 0.1, 0.3, 1.1, 2.8, 5.0, 9.0, 22.9, 76.6,
+    30.0, 70.0, 0.1, 0.3, 1.0, 3.1, 7.4, 12.7, 23.1, 59.3,
+    15.0, 20.0, 0.3, 0.6, 1.2, 2.7, 8.2, 28.2, 88.8, 202.0,
+    15.0, 50.0, 0.1, 0.5, 1.2, 2.2, 4.2, 10.8, 36.2, 129.0,
+    15.0, 80.0, 0.1, 0.3, 1.1, 2.4, 4.1, 8.3, 23.7, 82.8,
+};
+
+# ISO 9613-1:1993, table 1, at 101.325 kPa: a frequency (Hz), a temperature (°C), a humidity (%), and the absorption
+# (dB/m).
+var tones: f64[24] = {
+    50.12, -20.0, 10.0, 0.000589,
+    125.89, 0.0, 40.0, 0.000427,
+    316.23, 20.0, 80.0, 0.00150,
+    1000.0, 45.0, 20.0, 0.0101,
+    3981.07, 0.0, 80.0, 0.0488,
+    10000.0, 20.0, 15.0, 0.267,
+};
+
+# rust src/bridge.rs: absorption_increases_with_frequency, absorption_matches_iso_9613_table
+# rust src/bridge.rs: absorption_matches_iso_9613_1_table, absorption_reference_1khz
+# rust src/bridge.rs: absorption_mid_frequency_falls_with_humidity, absorption_invalid_temperature_is_nan
+fn absorption() {
+    test_group("the absorption of sound");
+    less(badal_atmosphere_to_absorption_db_km(20.0, 50.0, 500.0), badal_atmosphere_to_absorption_db_km(20.0, 50.0,
+        4000.0),
+      "more of the high tones");
+    near(badal_atmosphere_to_absorption_db_km(20.0, 50.0, 1000.0), 4.66, 0.01, "4.66 dB/km at 1 kHz");
+    less(badal_atmosphere_to_absorption_db_km(15.0, 80.0, 1000.0), badal_atmosphere_to_absorption_db_km(15.0, 20.0,
+        1000.0),
+      "less at 1 kHz in humid air");
+    same(badal_atmosphere_to_absorption_db_km(20.0, 50.0, 0.0), 0.0, "none at 0 Hz");
+    is_nan(badal_atmosphere_to_absorption_db_km(F64_NAN, 50.0, 1000.0), "a NaN for a NaN");
+    is_nan(badal_atmosphere_to_absorption_db_km(-300.0, 50.0, 1000.0), "... and for a temperature below 0 K");
+    var row = 0;
+    while (row < 6) {
+        var at = 10 * row;
+        var k = 0;
+        while (k < 8) {
+            var f: f64 = f64_pow(10.0, 0.3 * f64_from(k - 4));
+            var want: f64 = octaves[at + 2 + k];
+            var half: f64 = 0.06;                        # half of what the table is rounded to, and 0.01
+            if (want >= 100.0) { half = 0.51; }
+            near(badal_atmosphere_to_absorption_db_km(octaves[at], octaves[at + 1], 1000.0 * f), want, half,
+              "ISO 9613-2, table 2");
+            k = k + 1;
+        }
+        at = 4 * row;
+        var got: f64 = badal_atmosphere_to_absorption_db_km(tones[at + 1], tones[at + 2], tones[at]);
+        near(got / (1000.0 * tones[at + 3]), 1.0, 0.005, "ISO 9613-1, table 1, to its three figures");
+        row = row + 1;
+    }
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    sun();
+    radiation();
+    warmth();
+    insolation();
+    days();
+    breezes();
+    cities();
+    supercells();
+    severe();
+    bridges();
+    absorption();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

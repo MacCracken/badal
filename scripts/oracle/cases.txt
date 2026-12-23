@@ -1,0 +1,128 @@
+# cases.txt — rows that the truth judges beside those it draws. Those here are the conflicts of docs/development/conflicts.md:
+# inputs at which the Rust crate, 1.1.1, is past the limit or decides otherwise. scripts/oracle/conflicts.py writes that
+# document from them.
+#
+# A line is a function, its arguments, and after a # the conflict's part (A another answer, B a constant, C a tolerance or a
+# step, D lost digits, E rounding), its cause, and a description where the arguments are too many to print.
+
+badal_wind_chill -10 4.8 # A | the National Weather Service, whose formula it is, defines it for winds above 3 mph, which is 4.828032 km/h; 1.1.1 starts at 4.8
+badal_lifting_condensation_level_exact 20 -243.5 100000 # A | the dew point is at the pole of the vapour formula: no vapour, so no condensation level
+badal_parcel_temperature 20 -250 100000 50000 # A | the same: 1.1.1 lifts a parcel whose dew point is below the pole
+badal_lifted_index_from_surface 20 -250 100000 -20 # A | the same
+badal_moist_adiabat_temperature 303.15 4000 3000 # A | the pressure is below the air's own saturation vapour pressure, 4,245 Pa; 1.1.1 goes on with a difference of 1 Pa in its place
+badal_moist_adiabat_temperature 29.999999999999996 7.6470578277517044e-253 79999.999999999956 # A | the same, met on the way: the air comes to its own saturation vapour pressure at 36.78 K
+badal_moist_adiabatic_lapse_rate 283.15 1000 # A | the same guard: the exact answer is the limit for air that is all vapour
+badal_moist_adiabatic_lapse_rate 303.15 4000 # A | the same
+badal_wet_bulb_temperature_psychrometric 30 97 6800 # A | 1.1.1's Newton iteration ends without settling
+badal_wet_bulb_temperature_psychrometric 815 50 1e9 # A | above 814.9 °C ASHRAE's balance can have more than one root, or none; 2.0.0 refuses over 814 °C
+badal_apply_coriolis 0.785 1e18 10 2 # A | the time is 32 thousand million years: its last place is 128 s, a hundredth of a radian; 2.0.0 refuses angles of 2^40 rad or more
+badal_classify_stability 0.0063 1 # A | 0.0063 - 0.006 is not under 0.0003, which 1.1.1's subtraction rounds it to
+badal_classify_stability 0.0095 0 # A | the same on the other side
+badal_standard_temperature inf # A | above the last layer the temperature is the last layer's; 1.1.1 works out inf × 0
+badal_longwave_emission 1 288.15 # B | 1.1.1 has the Stefan-Boltzmann constant to 10 digits, 5.670374419e-8; it is exactly 2π⁵k⁴/(15h³c²) = 5.67037441918442945…e-8
+badal_equilibrium_temperature 1361 0.3 # B | the same
+badal_radiative_cooling 300 270 0.9 # B | the same, by way of ushma
+badal_derecho_composite 3000 30 25 # B | 1.1.1 has the knot as 0.514444 m/s; it is exactly 1852/3600
+badal_derecho_composite_full 1000 2500 20 15 # B | the same, squared
+badal_sounding_cape_cin 13 286.7 100000 93500 87000 80500 74000 67500 61000 54500 48000 41500 35000 28500 22000 295.9 291.8 287.9 284 279 274.4 269.2 263.4 256.7 249.6 241.6 232.4 220.6 # C | 1.1.1 follows the parcel and looks for the crossings on a grid of 0.005 in ln P, straight between the grid's points | 13 levels from 1000 to 220 hPa, 295.9 K and a dew point of 286.7 K at the lowest
+badal_sounding_cape_cin 13 285.4 100000 93500 87000 80500 74000 67500 61000 54500 48000 41500 35000 28500 22000 292.4 288.8 284.5 280.3 276.2 271.2 266 260.4 254.3 247.5 239.2 230.2 218.9 # C | the same | 13 levels from 1000 to 220 hPa, 292.4 K and a dew point of 285.4 K at the lowest
+badal_lifting_condensation_level_exact 30 20 100000 # C | 1.1.1 stops looking within 1e-9 of the pressure
+badal_lifting_condensation_level_exact 20 19.99 100000 # C | the same, on air close to saturation
+badal_lifting_condensation_level_exact 20 19.999999999 100000 # C | the same, on air closer still
+badal_moist_adiabat_temperature 293.15 100000 50000 # C | 1.1.1 goes in Runge-Kutta steps of 0.02 in ln P
+badal_moist_adiabat_temperature 303.15 50000 4000 # C | the same, over more steps
+badal_parcel_temperature 30 20 100000 50000 # C | both of these
+badal_lifted_index_from_surface 16.6 7.3 98000 -22.2 # C | both of these, in a difference of two temperatures
+badal_wet_bulb_temperature_psychrometric 30 50 101325 # C | 1.1.1 stops within 1e-12 °C
+badal_clear_sky_insolation_daily 0.785 172 0.75 # C | 1.1.1 adds up 24 pieces of a 5-point rule
+badal_solar_zenith_angle 0.4 0.3999 0 # D | the sun is almost overhead, where the arc cosine of a rounded cosine keeps half the digits
+badal_solar_zenith_angle 0.4 -0.4 3.1415 # D | the same almost underfoot
+badal_sunrise_sunset 1.1616 0.4091 # D | the sun barely sets, and the same goes for the hour angle's arc cosine
+badal_day_length 1.1616 -0.4091 # D | the sun barely rises
+badal_pressure_altitude 101324.99999999997 # D | one step of an f64 under sea level's pressure: a ratio near 1, less 1
+badal_radiative_cooling 300 299.9999 0.9 # D | a difference of two fourth powers
+badal_atmospheric_state_new 273.1 26700 61 900 # D | the temperature in °C: 1.1.1 subtracts the f64 nearest 273.15
+badal_surface_energy_balance 220 0.06 2.8 # D | the residual of a balance that closes: rounding is all it held
+badal_open_water_evaporation 295.1 88500 100 0.3 # D | the air is saturated, so nothing evaporates
+badal_atmosphere_to_growing_conditions 288.15 10 180 # D | the sun at 180° gives no light; 1.1.1 has the sine of the f64 nearest π
+badal_valley_wind_phase 9 # D | the turn of the wind, which is 0; the same
+badal_wind_vector 10 270 # D | a west wind has no northward part; the same
+badal_wind_vector_field_add_turbulence -13500 9000 1200 1.4 13.4 0 0.4 1500 45 # D | the gust undoes the wind, and 1.1.1 rounds the gust to an f32 first
+badal_atmospheric_section_isa 57000 24 # D | 1.1.1 rounds each level's height to an f32, and then works out the air there
+badal_cloud_coverage_map_from_noise 1e30 -30000 50000 0.6 50 42 # D | the map lies so far out that 1.1.1's position is off by whole patches
+
+badal_air_density 34300 266.1 # E
+badal_air_mass 1.55 # E
+badal_air_thermal_diffusivity 1.15 # E
+badal_altimeter_setting 97200 0 286 # E
+badal_altitude_to_isa 66500 # E
+badal_altitude_to_rayleigh_scale 24000 # E
+badal_altitude_to_viscosity 67000 # E
+badal_apply_coriolis -0.67 2773 7.6 29.8 # E
+badal_apply_pressure_gradient 91300 97300 97200 93600 1 600 3.7 12.6 20.3 # E
+badal_atmosphere_to_absorption_db_km -23.3 59 1300 # E
+badal_atmosphere_to_speed_of_sound 3.2 93 # E
+badal_atmospheric_htc 6 21.9 # E
+badal_barometric_pressure 8900 90700 293.3 # E
+badal_brunt_vaisala_squared 244.2 0.003 # E
+badal_bulk_richardson_number 4100 32.6 # E
+badal_canyon_temperature_excess 7 0.9 # E
+badal_cape_simple 261.1 256.1 5100 # E
+badal_cin_simple 242.5 250 200 # E
+badal_clear_sky_irradiance 0.28 0.76 # E
+badal_cloud_base_altitude 33.3 0.7 # E
+badal_cloud_cover_to_radiation_split 0.36 # E
+badal_coriolis_parameter 0.77 # E
+badal_day_length 0.9 -0.38 # E
+badal_density_altitude 86000 244.6 # E
+badal_dew_point 29.6 100 # E
+badal_diurnal_temperature_range 580 0.6 # E
+badal_extraterrestrial_radiation_daily -1.07 210 # E
+badal_frost_risk -1.9 137 # E
+badal_geostrophic_wind 0.0077 -0 0.96 0.00013 # E
+badal_geostrophic_wind_speed 0.0039 0.91 7e-05 # E
+badal_grid_config 310.2 87400 # E
+badal_ground_heat_flux 285.9 230.4 2.5 2.5 # E
+badal_heat_index 34 96 # E
+badal_hour_angle 1.3 # E
+badal_k_index 14.9 -20.5 12.4 8 -17.5 # E
+badal_katabatic_wind 0.09 800 8.3 300.6 # E
+badal_latent_heat_flux 242.8 103300 59 237.4 28.7 0.7 # E
+badal_log_wind_profile 4.8 10 140 0.08 # E
+badal_mixing_ratio 3900 90100 # E
+badal_moist_adiabatic_lapse_rate 280.9 38300 # E
+badal_net_radiation 160 0.31 215 320 # E
+badal_penman_monteith_et0 233.7 97600 86 24.1 2.4 5.1 # E
+badal_potential_temperature 234.8 91500 # E
+badal_pressure_altitude 101300 # E
+badal_relative_humidity 550 2000 # E
+badal_saturation_vapor_pressure 39.4 # E
+badal_sea_breeze_penetration_km 8.2 4.3 # E
+badal_sea_land_breeze 298.4 283.3 1900 # E
+badal_sea_level_correction 101400 1700 245.8 # E
+badal_sensible_heat_flux 289.6 241.3 20.9 1.19 # E
+badal_significant_tornado 4500 12.5 440 300 # E
+badal_snow_accumulation 10.3 -17 # E
+badal_solar_declination 264 # E
+badal_solar_zenith_angle 0.19 0.28 0.01 # E
+badal_specific_humidity 2200 89400 # E
+badal_standard_density 22500 # E
+badal_standard_pressure 47000 # E
+badal_standard_temperature 7100 # E
+badal_sunrise_sunset 1 0.38 # E
+badal_supercell_composite 4400 12.1 110 # E
+badal_thermal_wind -1e-06 -1.5e-05 8e-05 232.2 # E
+badal_thermal_wind_shear 1.8e-05 8e-05 # E
+badal_total_totals 12 -20.7 9 # E
+badal_urban_heat_island 2660000 7.1 0.6 # E
+badal_virtual_temperature 235.1 0.002 # E
+badal_wet_bulb_temperature 3.6 56 # E
+badal_wet_bulb_temperature_psychrometric 10.1 15 88600 # E
+badal_wind_chill 7 84 # E
+badal_wind_direction -15 11.2 # E
+badal_wind_vector 4 60 # E
+badal_add_rainfall 85.861013709571907 1 -0.1 -0.7122456483465226 # E
+badal_cloud_attenuated_irradiance 1000 0.92240122038484207 # E
+badal_energy_helicity_index 1500 201.00471983988356 # E
+badal_geometric_altitude 1597.336921574908 # E
+badal_geopotential_altitude 13999.6 # E

@@ -1,0 +1,196 @@
+# bridge.cyr — what the other AGNOS science libraries ask of the air: pavan (flow), goonj (sound), prakash (light) and
+# vanaspati (plants). Plain numbers in and out; none of them is needed to build this.
+
+# The standard atmosphere at a geopotential altitude (m): `var density, temperature, pressure = …`, in kg/m³, K and
+# Pa.
+#must_use
+fn badal_altitude_to_isa(altitude_m: f64): (f64, f64, f64) {
+    return (badal_standard_density(altitude_m), badal_standard_temperature(altitude_m),
+      badal_standard_pressure(altitude_m));
+}
+
+# The dynamic viscosity of the standard atmosphere's air at an altitude (Pa s), by Sutherland's law: μ₀ (T/T₀)^1.5
+# (T₀ + S)/(T + S) with μ₀ = 1.716e-5 at T₀ = 273.15 K and S = 110.4 K.
+#must_use
+fn badal_altitude_to_viscosity(altitude_m: f64): f64 {
+    var t: BadalTd;
+    var r: BadalTd;
+    var w: BadalTd;
+    var row = &_BADAL_TD_SUTHERLAND;
+    _badal_td_set(&t, altitude_m);
+    _badal_isa_temperature_td(&t, &t);
+    _badal_td_div(&r, &t, row + 24);
+    _badal_td_sqrt(&w, &r);
+    _badal_td_mul(&r, &r, &w);
+    _badal_td_mul(&r, &r, row);
+    _badal_td_add(&w, row + 24, row + 48);
+    _badal_td_mul(&r, &r, &w);
+    _badal_td_add(&w, &t, row + 48);
+    _badal_td_div(&r, &r, &w);
+    return _badal_td_round(&r);
+}
+
+# The wind (m/s) at a height, by badal_log_wind_profile.
+#must_use
+fn badal_wind_at_height(speed_ref_ms: f64, z_ref_m: f64, z_target_m: f64, z0_m: f64): f64 {
+    return badal_log_wind_profile(speed_ref_ms, z_ref_m, z_target_m, z0_m);
+}
+
+# The speed of sound (m/s) at a temperature (°C) and a relative humidity (%), held to [0, 100]: 331.3 + 0.606 T +
+# 0.0124 RH, a line through everyday temperatures.
+#must_use
+fn badal_atmosphere_to_speed_of_sound(temperature_celsius: f64, humidity_percent: f64): f64 {
+    var r: BadalTd;
+    var w: BadalTd;
+    _badal_td_set(&w, humidity_percent);
+    _badal_td_clamp(&w, &w, 0.0, 100.0);
+    _badal_td_mul(&w, &w, &_BADAL_TD_SOUND + 48);
+    _badal_td_mul_d(&r, &_BADAL_TD_SOUND + 24, temperature_celsius);
+    _badal_td_add(&r, &r, &w);
+    _badal_td_add(&r, &r, &_BADAL_TD_SOUND);
+    return _badal_td_round(&r);
+}
+
+# Coefficient k of ISO 9613-1's.
+#must_use
+fn _badal_iso(k): *BadalTd { return &_BADAL_TD_ABSORPTION + 24 * k; }
+
+# r = f²/(g + f²/g) e^(-θ/T) b, one gas's relaxation: frequency g, strength b and temperature θ.
+fn _badal_relaxation_td(r: *BadalTd, square: *BadalTd, g: *BadalTd, b: *BadalTd, theta: *BadalTd, t: *BadalTd): i64 {
+    var w: BadalTd;
+    _badal_td_div(&w, square, g);
+    _badal_td_add(&w, &w, g);
+    _badal_td_div(r, theta, t);
+    _badal_td_neg(r, r);
+    _badal_td_exp(r, r);
+    _badal_td_mul(r, r, b);
+    return _badal_td_div(r, r, &w);
+}
+
+# The absorption (dB/km) of a pure tone (Hz) by air at sea-level pressure, for a temperature (°C) and a relative
+# humidity (%), held to [0, 100]. ISO 9613-1:1993, eq. 3 to 5 and B.3: the classical and rotational part, and the
+# relaxation of oxygen and of nitrogen. The standard gives it 10 % between -20 and 50 °C for 0.05 to 5 % of water
+# vapour by volume, and 20 % outside that share. A NaN at or below absolute zero.
+#must_use
+fn badal_atmosphere_to_absorption_db_km(temperature_celsius: f64, humidity_percent: f64, frequency_hz: f64): f64 {
+    var t: BadalTd;
+    _badal_kelvin_td(&t, temperature_celsius);
+    if (temperature_celsius <= -273.15 || t.h != t.h) { return F64_NAN; }
+    var part: BadalTd;                                   # T/T₀, its root and its cube root
+    var root: BadalTd;
+    var h: BadalTd;                                      # the water vapour's share (%)
+    var w: BadalTd;
+    var oxygen: BadalTd;                                 # the relaxation frequencies
+    var nitrogen: BadalTd;
+    var square: BadalTd;
+    var r: BadalTd;
+    _badal_td_div(&part, &t, _badal_iso(0));
+    _badal_td_sqrt(&root, &part);
+    _badal_td_div(&w, _badal_iso(1), &t);
+    _badal_td_pow(&w, &w, _badal_iso(3));
+    _badal_td_mul(&w, &w, _badal_iso(2));
+    _badal_td_add(&w, &w, _badal_iso(4));
+    _badal_td_mul(&w, &w, &_BADAL_TD_LN10);
+    _badal_td_exp(&w, &w);
+    _badal_td_set(&h, humidity_percent);
+    _badal_td_clamp(&h, &h, 0.0, 100.0);
+    _badal_td_mul(&h, &h, &w);
+    _badal_td_add(&oxygen, &h, _badal_iso(6));           # 24 + 40400 h (0.02 + h)/(0.391 + h)
+    _badal_td_mul(&oxygen, &oxygen, &h);
+    _badal_td_mul(&oxygen, &oxygen, _badal_iso(5));
+    _badal_td_add(&w, &h, _badal_iso(7));
+    _badal_td_div(&oxygen, &oxygen, &w);
+    _badal_td_add_d(&oxygen, &oxygen, 24.0);
+    _badal_td_ln(&w, &part);                             # (T/T₀)^(-1/2) (9 + 280 h e^(-4.17 ((T/T₀)^(-1/3) - 1)))
+    _badal_td_div_d(&w, &w, -3.0);
+    _badal_td_expm1(&w, &w);
+    _badal_td_mul(&w, &w, _badal_iso(10));
+    _badal_td_neg(&w, &w);
+    _badal_td_exp(&w, &w);
+    _badal_td_mul(&w, &w, &h);
+    _badal_td_mul(&w, &w, _badal_iso(9));
+    _badal_td_add(&w, &w, _badal_iso(8));
+    _badal_td_div(&nitrogen, &w, &root);
+    _badal_td_prod_dd(&square, frequency_hz, frequency_hz);
+    _badal_relaxation_td(&r, &square, &oxygen, _badal_iso(13), _badal_iso(14), &t);
+    _badal_relaxation_td(&w, &square, &nitrogen, _badal_iso(15), _badal_iso(16), &t);
+    _badal_td_add(&r, &r, &w);
+    _badal_td_div(&r, &r, &part);
+    _badal_td_div(&r, &r, &part);
+    _badal_td_div(&r, &r, &root);
+    _badal_td_mul(&w, &root, _badal_iso(12));
+    _badal_td_add(&r, &r, &w);
+    _badal_td_mul(&r, &r, &square);
+    _badal_td_mul(&r, &r, _badal_iso(11));
+    return _badal_td_round(&r);
+}
+
+# The optical depth of Rayleigh scattering above an altitude, 1 at sea level: that of the air above, P/P₀ in the
+# standard atmosphere.
+#must_use
+fn badal_altitude_to_rayleigh_scale(altitude_m: f64): f64 {
+    var h: BadalTd;
+    var r: BadalTd;
+    _badal_td_set(&h, altitude_m);
+    _badal_isa_pressure_td(&r, &h);
+    _badal_td_div_d(&r, &r, BADAL_SEA_LEVEL_PRESSURE);
+    return _badal_td_round(&r);
+}
+
+# The shares of the sun's light that come straight and from all over the sky, under a cloud cover held to [0, 1]: `var
+# direct, diffuse = …`. The weights 1 - 0.9 n and 0.1 + 0.85 n over their sum, a rough rule.
+#must_use
+fn badal_cloud_cover_to_radiation_split(cloud_fraction: f64): (f64, f64) {
+    var n: BadalTd;
+    var direct: BadalTd;
+    var diffuse: BadalTd;
+    var total: BadalTd;
+    _badal_td_set(&n, cloud_fraction);
+    _badal_td_clamp(&n, &n, 0.0, 1.0);
+    _badal_td_mul_d(&direct, &n, -18.0);                 # all times 20
+    _badal_td_add_d(&direct, &direct, 20.0);
+    _badal_td_mul_d(&diffuse, &n, 17.0);
+    _badal_td_add_d(&diffuse, &diffuse, 2.0);
+    _badal_td_add(&total, &direct, &diffuse);
+    _badal_td_div(&direct, &direct, &total);
+    _badal_td_div(&diffuse, &diffuse, &total);
+    return (_badal_td_round(&direct), _badal_td_round(&diffuse));
+}
+
+# What a plant needs of the air: `var celsius, rain, sun = …`, the temperature (°C), the rain (mm/h, not negative)
+# and the sun's light (W/m²), 0.7 × 1361 sin(elevation), for a temperature (K), a rain rate (mm/h) and the sun's
+# height (degrees).
+#must_use
+fn badal_atmosphere_to_growing_conditions(temperature_k: f64, precipitation_rate_mm_hr: f64,
+  solar_elevation_deg: f64): (f64, f64, f64) {
+    var t: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    var rain: f64 = 0.0;
+    var sun: f64 = 0.0;
+    _badal_celsius_td(&t, temperature_k);
+    if (precipitation_rate_mm_hr > 0.0) { rain = precipitation_rate_mm_hr; }
+    if (solar_elevation_deg > 0.0) {
+        _badal_td_sincos_deg(&s, &c, solar_elevation_deg);
+        _badal_td_mul_d(&s, &s, 9527.0);
+        _badal_td_div_d(&s, &s, 10.0);
+        if (s.h > 0.0) { sun = _badal_td_round(&s); }
+    }
+    return (_badal_td_round(&t), rain, sun);
+}
+
+# The risk of frost at the ground, 0 to 1, for a temperature (°C) and a day of the year: (3 - T)/8, held to [0, 1],
+# times 1 in the northern winter, 0.5 in spring and autumn and 0.1 in summer. A rough rule. 0 from 3 °C, and for a NaN.
+#must_use
+fn badal_frost_risk(temperature_celsius: f64, day_of_year): f64 {
+    if (temperature_celsius != temperature_celsius || temperature_celsius >= 3.0) { return 0.0; }
+    var tenths: f64 = 1.0;
+    if (day_of_year < 120 || day_of_year > 275) { tenths = 5.0; }
+    if (day_of_year < 90 || day_of_year > 305) { tenths = 10.0; }
+    var r: BadalTd;
+    _badal_td_sum_dd(&r, 3.0, -temperature_celsius);
+    _badal_td_clamp(&r, &r, 0.0, 8.0);
+    _badal_td_mul_d(&r, &r, tenths);
+    _badal_td_div_d(&r, &r, 80.0);
+    return _badal_td_round(&r);
+}

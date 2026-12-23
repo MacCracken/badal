@@ -1,0 +1,158 @@
+# truth.tcyr — the library against the exact mathematics: every row of tests/golden/truth.tsv, whose answers MPFR
+# worked out to 500 bits and rounded once (scripts/oracle/truth.cpp). An answer may be 1 ulp from the exact value and
+# no more (ADR 002), so it is one of the rounded value's neighbours at most; a triple-double is held to 2^-139.
+
+include "tests/functions.cyr"
+include "lib/assert.cyr"
+
+var args: i64[28];
+var got: i64[8];
+var line_at = 0;                                        # the row's number
+var worst = 0;                                          # the greatest distance met, in steps between f64s
+var off = 0;                                            # answers that are not the nearest
+
+# The number that the `digits` hex digits at p are.
+fn hex(p, digits): i64 {
+    var x = 0;
+    var i = 0;
+    while (i < digits) {
+        var c = load8(p + i);
+        if (c >= 97) { c = c - 39; }
+        x = x * 16 + (c - 48);
+        i = i + 1;
+    }
+    return x;
+}
+
+# How many f64s lie from one to the other; 0 for two NaNs.
+fn apart(a, b, exponent, sign): i64 {
+    var x = a & (sign - 1);
+    var y = b & (sign - 1);
+    if (x > exponent && y > exponent) { return 0; }
+    if (x > exponent || y > exponent) { return sign - 1; }
+    if ((a & sign) != 0) { x = 0 - x; }
+    if ((b & sign) != 0) { y = 0 - y; }
+    if (x > y) { return x - y; }
+    return y - x;
+}
+
+# Prints a string with no newline.
+fn say(text: cstring): i64 { return print(text, strlen(text)); }
+
+# Says what row failed.
+fn wrong(name: cstring, what: cstring) {
+    say("  row ");
+    print_num(line_at);
+    say(", ");
+    say(name);
+    say(": ");
+    println(what);
+    return 1;
+}
+
+# 1 when the value at p, a letter and digits, is what the words at `g` hold.
+fn matches(name, p, g): i64 {
+    var kind = load8(p);
+    if (kind == 105) { return load64(g) == hex(p + 1, 16); }                 # i
+    if (kind == 116) {                                                       # t
+        var want: BadalTd;
+        var have: BadalTd;
+        var d: BadalTd;
+        store64(&want, hex(p + 1, 16));
+        store64(&want + 8, hex(p + 17, 16));
+        store64(&want + 16, hex(p + 33, 16));
+        memcpy(&have, g, 24);
+        if (want.h != want.h) { return (have.h == have.h) == 0; }
+        if (f64_is_finite(want.h) == 0) { return want.h == have.h; }
+        _badal_td_sub(&d, &have, &want);
+        return f64_abs(d.h) <= f64_abs(want.h) * 0.0000000000000000000000000000000000000000014349296274686127;
+    }
+    var n = 0;
+    if (kind == 102) {
+        n = apart(load32(g), hex(p + 1, 16), 0x7F800000, 0x80000000);
+    } else {
+        n = apart(load64(g), hex(p + 1, 16), 0x7FF0000000000000, 1 << 63);
+    }
+    if (n > worst) { worst = n; }
+    if (n > 0) { off = off + 1; }
+    return n <= 1;
+}
+
+# Replays the row at p, whose fields end in a tab, and the last in a newline. Returns where the next one starts; adds to
+# `failed`.
+var failed = 0;
+var values = 0;
+fn replay(p): i64 {
+    var name = p;
+    while (load8(p) != 9) { p = p + 1; }
+    store8(p, 0);
+    p = p + 1;
+    memset(&args, 0, 224);
+    memset(&got, 0, 64);
+    var i = 0;
+    while (load8(p) != 9) {
+        args[i] = hex(p, 16);
+        i = i + 1;
+        p = p + 16;
+        if (load8(p) == 32) { p = p + 1; }
+    }
+    p = p + 1;
+    var code = 0;
+    while (load8(p) != 9) {
+        code = code * 10 + load8(p) - 48;
+        p = p + 1;
+    }
+    p = p + 1;
+    var k = find(name);
+    var bad = 0;
+    if (k < 0) {
+        bad = wrong(name, "is not in tests/functions.cyr");
+    } else {
+        var e = answer(k, &args, &got);
+        if (e != code) { bad = wrong(name, "gives another code"); }
+    }
+    var g = &got;
+    while (load8(p) != 10) {
+        if (bad == 0 && matches(name, p, g) == 0) { bad = wrong(name, "is past the limit"); }
+        values = values + 1;
+        g = g + 8;
+        if (load8(p) == 116) {
+            p = p + 32;
+            g = g + 16;
+        }
+        p = p + 17;
+        if (load8(p) == 32) { p = p + 1; }
+    }
+    failed = failed + bad;
+    return p + 1;
+}
+
+fn main(): i64 {
+    alloc_init();
+    add_all();
+    test_group("the golden rows");
+    var size = 0;
+    var text = file_read_whole("tests/golden/truth.tsv", &size);
+    assert(text != 0 && size > 0, "tests/golden/truth.tsv is there");
+    if (text == 0) { return assert_summary(); }
+    var end = text + size;
+    var p = text;
+    while (p < end) {
+        line_at = line_at + 1;
+        p = replay(p);
+    }
+    print_num(line_at);
+    say(" rows, ");
+    print_num(values);
+    say(" values, ");
+    print_num(off);
+    println(" of them a neighbour of the nearest f64 or f32");
+    assert_gt(line_at, 2000, "over 2,000 rows");
+    assert_eq(failed, 0, "every row is within 1 ulp of the exact answer");
+    assert_lte(worst, 1, "no value is past a neighbour of the exact one, rounded");
+    return assert_summary();
+}
+
+var status = main();
+if (status > 255) { status = 255; }
+sys_exit_group(status);

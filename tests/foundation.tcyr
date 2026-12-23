@@ -1,0 +1,190 @@
+# foundation.tcyr — owned memory, the errors and their text, the reading of JSON, and what is done when memory runs
+# out: the crate's tests of error.rs, and the promises of owned.cyr, error.cyr and json.cyr.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# A buffer grows, keeps what it holds, and gives every block back.
+fn buffers() {
+    test_group("owned buffers");
+    var live = fl_live_count();
+    var b: BadalBuf;
+    badal_buf_init(&b, 0);
+    assert_eq(badal_buf_drop(&b), BADAL_ERR_NONE, "dropping an empty one does nothing");
+    var bad = 0;
+    var i = 0;
+    while (i < 1000) {
+        var rec: i64[3];
+        rec[0] = i;
+        rec[1] = i * i;
+        rec[2] = 0 - i;
+        if (_badal_buf_append(&b, &rec, 1, 24) != BADAL_ERR_NONE) { bad = bad + 1; }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 1000) {
+        var p = b.ptr + i * 24;
+        if (load64(p) != i || load64(p + 8) != i * i || load64(p + 16) != 0 - i) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert(bad == 0 && b.len == 1000, "1,000 records of 24 bytes appended and read back");
+    assert_eq(fl_live_count(), live + 1, "growing frees each outgrown block");
+    assert_eq(_badal_buf_reserve(&b, 0x7FFFFFFFFFFFFFFF, 24), BADAL_ERR_OUT_OF_MEMORY,
+      "a size past the limit is refused");
+    assert_eq(b.len, 1000, "... and changes nothing");
+    badal_buf_drop(&b);
+    assert_eq(fl_live_count(), live, "every block is given back");
+}
+
+# Memory in pieces, given back at once.
+fn regions() {
+    test_group("a region");
+    var live = fl_live_count();
+    var r: BadalRegion;
+    _badal_region_init(&r);
+    var a = alloc_via(&r, 100);
+    var b = alloc_via(&r, 100000);
+    assert(a != 0 && b != 0 && (a & 7) == 0 && (b & 7) == 0, "two pieces, 8-aligned");
+    memset(a, 1, 100);
+    memset(b, 2, 100000);
+    assert(load8(a + 99) == 1 && load8(b) == 2, "... apart");
+    assert_eq(alloc_via(&r, 0), 0, "nothing for nothing");
+    assert_eq(r.refused, 0, "... which is no refusal");
+    assert_eq(alloc_via(&r, 0x7FFFFFFFFFFFFFF0), 0, "a size past the limit is refused");
+    assert_eq(r.refused, 1, "... and noted");
+    _badal_region_drop(&r);
+    assert_eq(fl_live_count(), live, "every block is given back");
+}
+
+# rust src/error.rs: error_display, invalid_parameter_display, result_type
+fn errors() {
+    test_group("errors");
+    var message = "dt must be finite";
+    assert_eq(badal_error_set(err, BADAL_ERR_INVALID_PARAMETER, message, strlen(message)), BADAL_ERR_INVALID_PARAMETER,
+      "it is set, and its code given back");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "it is written");
+    reads("invalid parameter: dt must be finite", "... as Rust writes it");
+    var s: BadalAtmosphericState;
+    assert_eq(badal_atmospheric_state_new(&s, -1.5, 101325.0, 50.0, 0.0, err), BADAL_ERR_INVALID_TEMPERATURE, "-1.5 K");
+    assert_eq(err.code, BADAL_ERR_INVALID_TEMPERATURE, "the record has the code");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... and the reason");
+    reads("invalid temperature: -1.5 K is not a finite temperature above absolute zero", "... with the value");
+    assert_eq(badal_atmospheric_state_new(&s, 288.15, 101325.0, 50.0, 0.0, err), BADAL_ERR_NONE, "a success is code 0");
+    var code = 0;
+    while (code <= BADAL_ERR_DESERIALIZE) {
+        assert_eq(streq(badal_error_name(code), "Unknown"), 0, "every code has a name");
+        code = code + 1;
+    }
+    assert_streq(badal_error_name(BADAL_ERR_COMPUTATION), "ComputationError", "... Rust's");
+    assert_streq(badal_error_name(99), "Unknown", "... and no other has");
+}
+
+# Reads a document as a state, and asserts its code and its reason.
+fn refuses(doc: cstring, reason: cstring) {
+    var s: BadalAtmosphericState;
+    badal_atmospheric_state_sea_level(&s);
+    assert_eq(badal_atmospheric_state_from_json(&s, doc, strlen(doc), err), BADAL_ERR_DESERIALIZE, doc);
+    assert(s.temperature_k == 288.15 && s.altitude_m == 0.0, "... leaves the state as it was");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... and says why");
+    if (memeq(text.ptr, "deserialize error: ", 19) != 1) { assert(0, "... of the kind"); }
+    var n = strlen(reason);
+    var at = 0;
+    var found = 0;
+    while (at + n <= text.len) {
+        if (memeq(text.ptr + at, reason, n) == 1) { found = 1; }
+        at = at + 1;
+    }
+    assert_eq(found, 1, reason);
+    text.len = 0;
+}
+
+# What serde refuses, and what it does not mind.
+fn documents() {
+    test_group("JSON documents");
+    refuses("", "");
+    refuses("{", "");
+    refuses("[288.15,101325,50]", "");
+    refuses("{\"temperature_k\":288.15,\"pressure_pa\":101325.0,\"humidity_percent\":50.0}", "altitude_m");
+    refuses("{\"temperature_k\":null,\"pressure_pa\":1.0,\"humidity_percent\":5.0,\"altitude_m\":0}", "temperature_k");
+    refuses("{\"temperature_k\":1,\"temperature_k\":1,\"pressure_pa\":1,\"humidity_percent\":5,\"altitude_m\":0}",
+      "temperature_k");
+    refuses("{\"temperature_k\":1,\"pressure_pa\":1,\"humidity_percent\":5,\"altitude_m\":0} x", "");
+    var s: BadalAtmosphericState;
+    var doc = " {\"altitude_m\":0, \"more\":[1,{}], \"humidity_percent\":5e1,"
+        + "\"pressure_pa\":101325,\"temperature_k\":300} ";
+    assert_eq(badal_atmospheric_state_from_json(&s, doc, strlen(doc), err), BADAL_ERR_NONE,
+      "any order, and more fields");
+    assert(s.temperature_k == 300.0 && s.humidity_percent == 50.0, "... are read by their names");
+    var row = "[300,101325,50,0]";
+    assert_eq(badal_atmospheric_state_from_json(&s, row, strlen(row), err), BADAL_ERR_NONE, "an array in order");
+    var kind = 0;
+    assert_eq(badal_cloud_type_from_json(&kind, "\"Fog\"", 5, err), BADAL_ERR_DESERIALIZE, "no such cloud");
+    var map = "{\"Cirrus\":null}";
+    assert_eq(badal_cloud_type_from_json(&kind, map, strlen(map), err), BADAL_ERR_NONE, "a variant as a map");
+    assert_eq(kind, BADAL_CLOUD_CIRRUS, "... is read");
+    assert_eq(badal_cloud_type_to_json(77, text), BADAL_ERR_INVALID_PARAMETER, "no such cloud to write");
+    assert_eq(text.len, 0, "... writes nothing");
+}
+
+# Memory that runs out at any point of a write, a read or a copy is an error code, and leaves what was there.
+fn shortages() {
+    test_group("memory that runs out");
+    var live = fl_live_count();
+    var f: BadalWindVectorField;
+    var g: BadalWindVectorField;
+    badal_wind_vector_field_init(&f, 0);
+    badal_wind_vector_field_uniform_surface(&f, 9, 7, 1.0, 2.0, 3.0, 50.0, 7.5, -2.25);
+    badal_wind_vector_field_add_turbulence(&f, 0.4, 80.0, 5);
+    badal_wind_vector_field_to_json(&f, text);
+    var n = 0;
+    var bad = 0;
+    var done = 0;
+    while (done == 0 && n < 100) {
+        var b: BadalBuf;
+        badal_buf_init(&b, fail_after_n_allocs(n));
+        var e = badal_wind_vector_field_to_json(&f, &b);
+        if (e == BADAL_ERR_NONE) { done = 1; } elif (e != BADAL_ERR_OUT_OF_MEMORY || b.len != 0) { bad = bad + 1; }
+        badal_buf_drop(&b);
+        n = n + 1;
+    }
+    assert(done == 1 && n > 2 && bad == 0, "writing");
+    n = 0;
+    done = 0;
+    while (done == 0 && n < 100) {
+        badal_wind_vector_field_init(&g, fail_after_n_allocs(n));
+        var e = badal_wind_vector_field_from_json(&g, text.ptr, text.len, 0);
+        if (e == BADAL_ERR_NONE) { done = 1; } elif (e != BADAL_ERR_OUT_OF_MEMORY
+          || g.vectors.len != 0) { bad = bad + 1; }
+        badal_wind_vector_field_drop(&g);
+        n = n + 1;
+    }
+    assert(done == 1 && n > 1 && bad == 0, "reading");
+    badal_wind_vector_field_init(&g, fail_after_n_allocs(0));
+    assert_eq(badal_wind_vector_field_uniform_surface(&g, 2, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0), BADAL_ERR_OUT_OF_MEMORY,
+      "making a field");
+    assert(g.vectors.len == 0 && g.nx == 0, "... which stays empty");
+    var refusing: BadalError;
+    badal_error_init(&refusing, fail_after_n_allocs(0));
+    var s: BadalAtmosphericState;
+    assert_eq(badal_atmospheric_state_new(&s, 0.0, 1.0, 1.0, 0.0, &refusing), BADAL_ERR_INVALID_TEMPERATURE,
+      "an error whose text does not fit");
+    assert_eq(refusing.code, BADAL_ERR_INVALID_TEMPERATURE, "... keeps its code");
+    badal_error_drop(&refusing);
+    badal_wind_vector_field_drop(&f);
+    text.len = 0;
+    assert_lte(fl_live_count(), live + 1, "nothing is left behind but the text");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    buffers();
+    regions();
+    errors();
+    documents();
+    shortages();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

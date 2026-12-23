@@ -1,0 +1,137 @@
+# wind.cyr — the Coriolis parameter, wind chill, the Beaufort scale, wind vectors (x east, y north) and the wind's
+# change with height.
+
+# The Coriolis parameter (1/s) at a latitude (rad, north positive): 2Ω sin φ.
+#must_use
+fn badal_coriolis_parameter(latitude_rad: f64): f64 {
+    var r: BadalTd;
+    _badal_coriolis_td(&r, latitude_rad);
+    return _badal_td_round(&r);
+}
+
+# r = 2Ω sin φ.
+fn _badal_coriolis_td(r: *BadalTd, latitude_rad: f64): i64 {
+    var c: BadalTd;
+    _badal_td_sincos_d(r, &c, latitude_rad);
+    _badal_td_mul(r, r, &_BADAL_TD_EARTH_ANGULAR_VELOCITY);
+    return _badal_td_mul_d(r, r, 2.0);
+}
+
+# The wind chill (°C) for a temperature (°C) and a wind at 10 m (km/h): 13.12 + 0.6215 T + (0.3965 T - 11.37) V^0.16,
+# the National Weather Service's and Environment Canada's (2001). The Weather Service defines it up to 50 °F, which is
+# 10 °C, and for winds above 3 mph, which is 4.828032 km/h; outside that this is the temperature.
+#must_use
+fn badal_wind_chill(temp_celsius: f64, wind_speed_kmh: f64): f64 {
+    if (temp_celsius > 10.0 || wind_speed_kmh <= 4.828032) { return temp_celsius; }
+    var v: BadalTd;
+    var r: BadalTd;
+    var w: BadalTd;
+    _badal_td_set(&v, wind_speed_kmh);
+    _badal_td_pow(&v, &v, _badal_wind_chill_row(4));
+    _badal_td_mul_d(&w, _badal_wind_chill_row(3), temp_celsius);
+    _badal_td_sub(&w, &w, _badal_wind_chill_row(2));
+    _badal_td_mul(&w, &w, &v);
+    _badal_td_mul_d(&r, _badal_wind_chill_row(1), temp_celsius);
+    _badal_td_add(&r, &r, &w);
+    _badal_td_add(&r, &r, _badal_wind_chill_row(0));
+    return _badal_td_round(&r);
+}
+
+# Coefficient k of the wind chill.
+#must_use
+fn _badal_wind_chill_row(k): *BadalTd { return &_BADAL_TD_WIND_CHILL + 24 * k; }
+
+# The least speed (m/s) of each Beaufort force from 1 to 12. WMO-No. 8, table 5.1.
+var _BADAL_BEAUFORT: f64[12] = { 0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7 };
+
+# The Beaufort force, 0 to 12, of a wind at 10 m (m/s). 0 for a NaN.
+#must_use
+fn badal_beaufort_scale(wind_speed_ms: f64): i64 {
+    var force = 0;
+    while (force < 12 && wind_speed_ms >= _BADAL_BEAUFORT[force]) { force = force + 1; }
+    return force;
+}
+
+# The thermal wind's shear (m/s a km) for a horizontal temperature gradient (K/m), with 280 K for the mean temperature:
+# g |∇T|/(|f| 280) × 1000. 0 for a Coriolis parameter below 2^-52.
+#must_use
+fn badal_thermal_wind_shear(temp_gradient_k_per_m: f64, coriolis: f64): f64 {
+    if (f64_abs(coriolis) < _BADAL_EPSILON) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_mul_d(&r, &_BADAL_TD_G, f64_abs(temp_gradient_k_per_m));
+    _badal_td_mul_d(&r, &r, 1000.0);
+    _badal_td_div_d(&r, &r, 280.0);
+    _badal_td_div_d(&r, &r, f64_abs(coriolis));
+    return _badal_td_round(&r);
+}
+
+# The direction the wind blows from (degrees clockwise from north) for its components east and north (m/s), in (0, 360]:
+# a northerly is 360, and 0 is a calm, both components below 2^-52. WMO-No. 306.
+#must_use
+fn badal_wind_direction(u: f64, v: f64): f64 {
+    if (f64_abs(u) < _BADAL_EPSILON && f64_abs(v) < _BADAL_EPSILON) { return 0.0; }
+    var x: BadalTd;
+    var y: BadalTd;
+    _badal_td_set(&y, -u);
+    _badal_td_set(&x, -v);
+    if (u == 0.0) { _badal_td_set(&y, 0.0); }            # due south is 180, whatever the sign of its zero
+    _badal_td_atan2(&y, &y, &x);
+    _badal_td_div(&y, &y, &_BADAL_TD_DEGREE);
+    if (y.h <= 0.0) { _badal_td_add_d(&y, &y, 360.0); }
+    return _badal_td_round(&y);
+}
+
+# Puts the wind (m/s) of a speed and the direction it blows from (degrees) at `out`, hisab's HVec2d: (-V sin θ, -V cos
+# θ). Returns `out`.
+fn badal_wind_vector(out: *HVec2d, speed_ms: f64, direction_deg: f64): i64 {
+    var s: BadalTd;
+    var c: BadalTd;
+    _badal_td_sincos_deg(&s, &c, direction_deg);
+    _badal_td_mul_d(&s, &s, -speed_ms);
+    _badal_td_mul_d(&c, &c, -speed_ms);
+    return hvec2d_set(out, _badal_td_round(&s), _badal_td_round(&c));
+}
+
+# Puts the thermal wind (m/s a km) of a temperature gradient (K/m) at `out`: (g/(f T)) k × ∇T × 1000, cold air on
+# its left in the northern hemisphere. Zero for a Coriolis parameter below 2^-52 or a mean temperature (K) at or
+# below 0. `out` may be the gradient. Returns `out`.
+fn badal_thermal_wind(out: *HVec2d, temp_gradient_k_per_m: *HVec2d, coriolis: f64, mean_temp_k: f64): i64 {
+    if (f64_abs(coriolis) < _BADAL_EPSILON || mean_temp_k <= 0.0) { return hvec2d_set(out, 0.0, 0.0); }
+    var turned: HVec2d;
+    hvec2d_perp(&turned, temp_gradient_k_per_m);
+    var k: BadalTd;
+    var x: BadalTd;
+    var y: BadalTd;
+    _badal_td_mul_d(&k, &_BADAL_TD_G, 1000.0);
+    _badal_td_div_d(&k, &k, coriolis);
+    _badal_td_div_d(&k, &k, mean_temp_k);
+    _badal_td_mul_d(&x, &k, turned.x);
+    _badal_td_mul_d(&y, &k, turned.y);
+    return hvec2d_set(out, _badal_td_round(&x), _badal_td_round(&y));
+}
+
+# The wind's speed for its components, by hisab.
+#must_use
+fn badal_wind_speed(u: f64, v: f64): f64 {
+    var w: HVec2d;
+    hvec2d_set(&w, u, v);
+    return hvec2d_length(&w);
+}
+
+# The wind (m/s) at a height (m) by the logarithmic profile of a neutral surface layer: V ln(z/z₀)/ln(z_ref/z₀),
+# z₀ the roughness length. 0 for a z₀ or a speed at or below 0, or a height not above z₀.
+#must_use
+fn badal_log_wind_profile(speed_ref: f64, z_ref: f64, z_target: f64, z0: f64): f64 {
+    if (z0 <= 0.0 || z_ref <= z0 || z_target <= z0 || speed_ref <= 0.0) { return 0.0; }
+    var a: BadalTd;
+    var b: BadalTd;
+    _badal_td_set(&a, z_target);
+    _badal_td_div_d(&a, &a, z0);
+    _badal_td_ln(&a, &a);
+    _badal_td_set(&b, z_ref);
+    _badal_td_div_d(&b, &b, z0);
+    _badal_td_ln(&b, &b);
+    _badal_td_mul_d(&a, &a, speed_ref);
+    _badal_td_div(&a, &a, &b);
+    return _badal_td_round(&a);
+}

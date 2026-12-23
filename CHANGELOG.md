@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+To be released as 2.0.0: badal in Cyrius, with every feature of the Rust crate 1.1.1. Every number is within 1 ulp of the exact value of its
+formula and has the same bits on every target.
+
+### Breaking
+- **The language**: badal is a Cyrius library (6.7.24). The crate gets no more releases. Names are `badal_*`, `Badal*` and `BADAL_*`; a function
+  that can fail returns a code and writes through a pointer. The [migration guide](docs/guides/migration-2.0.md) has every rule
+  ([ADR 001](docs/adr/001-port-to-cyrius.md)).
+- **Features**: `thermo` and `fluids` are the bundles `badal-thermo` and `badal-fluids`; `soorat-compat` is in the core; `logging` is
+  `-D BADAL_LOGGING`.
+- **coupling**: `badal_atmospheric_grid` has no state among its arguments, which 1.1.1 never read. `badal_apply_coriolis` returns a code.
+- **MSRV, cargo features, `serde`, `thiserror` and `tracing`** are gone with Rust. The JSON and the messages are the same text.
+
+### Added
+- One error limit for every function, 1 ulp of the exact result ([ADR 002](docs/adr/002-one-error-limit.md)), and what holds it:
+  `scripts/oracle/truth.sh` against 500-bit arithmetic (MPFR), `tests/truth.tcyr` without it, `tests/bits.tcyr` for arguments of any kind.
+- `scripts/gates.sh`: the truth on x86_64, aarch64 and Windows, the suites on five builds, the bundles as a program takes them, hygiene,
+  benches and fuzzing. CI runs it.
+- [conflicts.md](docs/development/conflicts.md): where 1.1.1 and the exact values differ, with both.
+
+### Changed
+- **Every formula** is worked out in triple-double and rounded once ([ADR 004](docs/adr/004-triple-double-evaluation.md)). 95 of 1.1.1's 108
+  sampled functions were past 1 ulp somewhere. Most differences are in the last digits; the largest are near an overhead sun, near sea level's
+  pressure altitude, and in soundings.
+- **cloud, moisture, stability, radiation**: roots, the pseudo-adiabat, CAPE, CIN and the day's insolation are solved to the last digit, not to
+  a tolerance or a step. The condensation level at 30/20 °C and 1000 hPa is 86475.7399575812 Pa (was 86475.73995852144); a
+  sounding's CAPE was right to 3 or 4 digits.
+- **radiation**: σ is 2π⁵k⁴/(15h³c²), 5.6703744191844…e-8 (was 5.670374419e-8): 288.15 K emits 390.91850778172 W/m² (was 390.9185077690).
+- **severe**: a knot is 1852/3600 m/s (was 0.514444).
+- hisab gives the vectors and the noise; its f64 solvers cannot meet the limit and are not called
+  ([ADR 005](docs/adr/005-hisab-as-the-math-layer.md)).
+
+### Fixed
+- **wind**: wind chill starts above 3 mph, 4.828 km/h, as the Weather Service defines it (was at 4.8 km/h).
+- **cloud, stability**: a dew point at or below −243.5 °C is refused with a computation error, since that air has no vapour (was a condensation
+  level at 1000 Pa).
+- **stability**: a pseudo-adiabat that starts at or below the air's own saturation vapour pressure, or comes to it on the way, is refused, and the
+  lapse rate there is its limit (a floor of 1 Pa under P − e_s gave numbers for both).
+- **stability**: `badal_classify_stability` compares the exact difference with 0.3 °C/km: 6.3 °C/km in saturated air is unstable (was neutral).
+- **moisture**: the psychrometric wet bulb is found in hot air at low pressure, where Newton's iteration did not settle; above 814 °C, where
+  there may be several or none, it is refused.
+- **atmosphere**: an infinite altitude gives the top layer's 186.946 K (was NaN).
+- **math.md**: the ISA's base pressures are those of the R it states; the Weather Service's altimeter formula is 0.27 to 0.30 hPa lower, not
+  within 0.03; the bounds of the Beaufort scale; the range of ISO 9613-1's ±10 %; the valley wind peaks at 15:00.
+
+### Removed
+- `hisab_error_converts` and the conversion it tested, which were Rust's `From`.
+
+### Performance
+- Slower, as accepted: `atmosphere/standard_pressure` 14 ns → 7.25 µs, `moisture/wet_bulb_psychrometric` 191 ns → 72.1 µs,
+  `stability/moist_adiabat_1000_500` 4.62 µs → 6.98 ms. All 54 in [benchmarks-rust-v-cyrius.md](docs/benchmarks-rust-v-cyrius.md).
+
 ## [1.1.1] - 2026-12-14
 
 P(-1) hardening pass: toolchain and dependency refresh, a review of every

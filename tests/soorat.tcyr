@@ -1,0 +1,297 @@
+# soorat.tcyr — the render records: the crate's tests of integration/soorat.rs, and what a record that owns memory
+# promises.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# The f32 k of those at p.
+fn at32(p, k): f64 {
+    var x: f32 = load32(p + 4 * k);
+    return x;
+}
+
+# How far the f32s j and k of those at p are apart.
+fn gap(p, j, k): f64 { return f64_abs(at32(p, j) - at32(p, k)); }
+
+# rust src/integration/soorat.rs: cloud_field_single_layer, cloud_field_coverage_clamps, cloud_field_negative_thickness
+# rust src/integration/soorat.rs: cloud_field_optical_depth_uses_clamped_coverage, cloud_field_serializes
+fn layers() {
+    test_group("layers of cloud");
+    var f: BadalCloudField;
+    badal_cloud_field_init(&f, 0);
+    assert_eq(badal_cloud_field_single_layer(&f, 2000.0, 500.0, 0.7, 3), BADAL_ERR_NONE, "a layer");
+    assert_eq(f.layers.len, 1, "... is one");
+    var layer: *BadalCloudLayer = badal_cloud_field_layer(&f, 0);
+    assert(layer.base_altitude_m == 2000.0 && layer.top_altitude_m == 2500.0, "... from its base to its top");
+    var seven: f32 = 0.7;
+    assert(layer.coverage == seven && layer.cloud_type == 3, "... of its cover and kind");
+    assert_eq(badal_cloud_field_to_json(&f, text), BADAL_ERR_NONE, "it is written");
+    reads("{\"layers\":[{\"base_altitude_m\":2000.0,\"top_altitude_m\":2500.0,\"coverage\":0.7,\"cloud_type\":3,"
+      + "\"optical_depth\":3.5}]}", "... as serde_json writes it");
+    badal_cloud_field_single_layer(&f, 1000.0, 200.0, 1.5, 0);
+    layer = badal_cloud_field_layer(&f, 0);
+    assert(layer.coverage == 1.0 && layer.optical_depth == 5.0, "a cover over 1 is 1, and so is its depth's");
+    badal_cloud_field_single_layer(&f, 1000.0, -200.0, 0.5, 0);
+    layer = badal_cloud_field_layer(&f, 0);
+    assert(layer.top_altitude_m == layer.base_altitude_m, "a negative thickness is none");
+    assert_eq(badal_cloud_field_single_layer(&f, 0.0, 0.0, 0.0, 256), BADAL_ERR_INVALID_PARAMETER, "no such kind");
+    badal_cloud_field_drop(&f);
+}
+
+# rust src/integration/soorat.rs: wind_field_uniform, precipitation_map_uniform, atmospheric_section_isa
+# rust src/integration/soorat.rs: atmospheric_section_single_level, oversized_containers_are_empty_not_panics
+# rust src/integration/soorat.rs: precipitation_map_negative_rate_is_zero, wind_field_serializes
+fn uniform() {
+    test_group("even fields");
+    var w: BadalWindVectorField;
+    badal_wind_vector_field_init(&w, 0);
+    badal_wind_vector_field_uniform_surface(&w, 4, 4, 0.0, 0.0, 0.0, 1000.0, 5.0, 3.0);
+    assert(w.vectors.len == 16 && w.nx == 4 && w.ny == 4 && w.nz == 1, "a wind over 4 by 4 points");
+    var bad = 0;
+    var k = 0;
+    while (k < 16) {
+        if ((at32(w.vectors.ptr, 3 * k) == 5.0 && at32(w.vectors.ptr, 3 * k + 1) == 3.0) == 0) { bad = bad + 1; }
+        if ((at32(w.vectors.ptr, 3 * k + 2) == 0.0) == 0) { bad = bad + 1; }
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "... the same at each");
+    near(w.max_speed, f64_sqrt(34.0), 0.000001, "... of its speed");
+    var max = 0x7FFFFFFFFFFFFFFF;
+    assert_eq(badal_wind_vector_field_uniform_surface(&w, max, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0),
+      BADAL_ERR_OUT_OF_MEMORY,
+      "a wind too large");
+    assert(w.vectors.len == 0 && w.nx == 0 && w.ny == 0 && w.nz == 0, "... is empty");
+    badal_wind_vector_field_uniform_surface(&w, 2, 1, 0.0, 0.0, 0.0, 100.0, 1.0, 0.0);
+    badal_wind_vector_field_to_json(&w, text);
+    reads("{\"vectors\":[[1.0,0.0,0.0],[1.0,0.0,0.0]],\"dimensions\":[2,1,1],\"origin\":[0.0,0.0,0.0],"
+      + "\"spacing_h\":100.0,\"spacing_v\":0.0,\"max_speed\":1.0}", "as serde_json writes one");
+    badal_wind_vector_field_drop(&w);
+
+    var r: BadalPrecipitationMap;
+    badal_precipitation_map_init(&r, 0);
+    badal_precipitation_map_uniform(&r, 3, 3, 0.0, 0.0, 500.0, 10.0, 0);
+    assert(r.rates.len == 9 && r.precip_type == 0 && r.max_rate == 10.0, "rain over 3 by 3 cells");
+    badal_precipitation_map_uniform(&r, 2, 2, 0.0, 0.0, 1.0, -3.0, 0);
+    assert(at32(r.rates.ptr, 0) == 0.0 && at32(r.rates.ptr, 3) == 0.0 && r.max_rate == 0.0, "a negative rate is none");
+    assert_eq(badal_precipitation_map_uniform(&r, max, 2, 0.0, 0.0, 1.0, 1.0, 0), BADAL_ERR_OUT_OF_MEMORY, "too large");
+    assert(r.rates.len == 0 && r.nx == 0 && r.ny == 0, "... is empty");
+    badal_precipitation_map_drop(&r);
+
+    var s: BadalAtmosphericSection;
+    badal_atmospheric_section_init(&s, 0);
+    badal_atmospheric_section_isa(&s, 0.0, 10000.0, 5, 11000.0, 12);
+    assert(s.temperature.len == 60 && s.pressure.len == 60, "a section of 5 points and 12 levels");
+    near(at32(s.temperature.ptr, 0), 288.15, 0.1, "... warm at the ground");
+    near(at32(s.pressure.ptr, 0), 101325.0, 1.0, "... with sea level's pressure");
+    less(at32(s.temperature.ptr, 55), 230.0, "... and cold at 11 km");
+    badal_atmospheric_section_isa(&s, 0.0, 1000.0, 3, 0.0, 1);
+    assert_eq(s.temperature.len, 3, "a section of one level");
+    assert_eq(badal_atmospheric_section_isa(&s, 0.0, 1.0, max, 1000.0, 2), BADAL_ERR_OUT_OF_MEMORY, "too large");
+    assert(s.temperature.len == 0 && s.nx == 0 && s.n_alt == 0, "... is empty");
+    badal_atmospheric_section_drop(&s);
+}
+
+# rust src/integration/soorat.rs: coverage_noise_is_deterministic_bounded_and_centred
+# rust src/integration/soorat.rs: coverage_noise_is_spatially_correlated, coverage_noise_clear_and_overcast_stay_uniform
+fn cover() {
+    test_group("cloud cover by noise");
+    var a: BadalCloudCoverageMap;
+    var b: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&a, 0);
+    badal_cloud_coverage_map_init(&b, 0);
+    badal_cloud_coverage_map_from_noise(&a, 64, 64, 0.0, 0.0, 500.0, 0.5, 4000.0, 7);
+    badal_cloud_coverage_map_from_noise(&b, 64, 64, 0.0, 0.0, 500.0, 0.5, 4000.0, 7);
+    assert_eq(badal_cloud_coverage_map_eq(&a, &b), 1, "the same seed gives the same cover");
+    badal_cloud_coverage_map_from_noise(&b, 64, 64, 0.0, 0.0, 500.0, 0.5, 4000.0, 8);
+    assert_eq(badal_cloud_coverage_map_eq(&a, &b), 0, "another seed another");
+    assert_eq(a.coverage.len, 4096, "64 by 64 cells");
+    var sum: f64 = 0.0;
+    var most: f64 = 0.0;
+    var past = 0;
+    var k = 0;
+    while (k < 4096) {
+        var c: f64 = at32(a.coverage.ptr, k);
+        if ((c >= 0.0 && c <= 1.0) == 0) { past = past + 1; }
+        sum = sum + c;
+        if (f64_abs(c - 0.5) > most) { most = f64_abs(c - 0.5); }
+        k = k + 1;
+    }
+    assert_eq(past, 0, "... each from 0 to 1");
+    near(sum / 4096.0, 0.5, 0.1, "... of the mean asked for");
+    less(0.1, most, "... and not even");
+    badal_cloud_coverage_map_from_noise(&a, 128, 1, 0.0, 0.0, 500.0, 0.5, 4000.0, 3);
+    var close: f64 = 0.0;
+    var far: f64 = 0.0;
+    k = 0;
+    while (k < 127) {
+        close = close + gap(a.coverage.ptr, k, k + 1) / 127.0;
+        if (k < 96) { far = far + gap(a.coverage.ptr, k, k + 32) / 96.0; }
+        k = k + 1;
+    }
+    less(close * 2.0, far, "neighbours are alike, and cells far apart are not");
+    badal_cloud_coverage_map_from_noise(&a, 16, 16, 0.0, 0.0, 500.0, 0.0, 4000.0, 1);
+    badal_cloud_coverage_map_from_noise(&b, 16, 16, 0.0, 0.0, 500.0, 1.0, 4000.0, 1);
+    var uneven = 0;
+    k = 0;
+    while (k < 256) {
+        if ((at32(a.coverage.ptr, k) == 0.0 && at32(b.coverage.ptr, k) == 1.0) == 0) { uneven = uneven + 1; }
+        k = k + 1;
+    }
+    assert_eq(uneven, 0, "a clear sky stays clear, and an overcast one overcast");
+    var rounded: f32 = 0.4;
+    var c4: f64 = rounded;
+    badal_cloud_coverage_map_from_noise(&a, 4, 4, 0.0, 0.0, 500.0, 0.4, 0.0, 1);
+    assert(at32(a.coverage.ptr, 0) == c4 && at32(a.coverage.ptr, 15) == c4, "patches of no size: an even cover");
+    assert_eq(badal_cloud_coverage_map_from_noise(&a, 0x7FFFFFFFFFFFFFFF, 2, 0.0, 0.0, 1.0, 0.5, 1.0, 1),
+      BADAL_ERR_OUT_OF_MEMORY, "too large");
+    assert(a.coverage.len == 0 && a.nx == 0 && a.ny == 0, "... is empty");
+    badal_cloud_coverage_map_drop(&a);
+    badal_cloud_coverage_map_drop(&b);
+}
+
+# rust src/integration/soorat.rs: turbulence_perturbs_within_intensity, turbulence_no_op_cases
+fn gusts() {
+    test_group("turbulence");
+    var a: BadalWindVectorField;
+    var b: BadalWindVectorField;
+    var base: BadalWindVectorField;
+    badal_wind_vector_field_init(&base, 0);
+    badal_wind_vector_field_uniform_surface(&base, 32, 32, 0.0, 0.0, 0.0, 250.0, 10.0, 0.0);
+    badal_wind_vector_field_clone(&a, &base);
+    badal_wind_vector_field_clone(&b, &base);
+    badal_wind_vector_field_add_turbulence(&a, 0.2, 2000.0, 42);
+    badal_wind_vector_field_add_turbulence(&b, 0.2, 2000.0, 42);
+    assert_eq(badal_wind_vector_field_eq(&a, &b), 1, "the same seed gives the same gusts");
+    var past = 0;
+    var moved = 0;
+    var most: f64 = 0.0;
+    var sum: f64 = 0.0;
+    var k = 0;
+    while (k < 1024) {
+        var u: f64 = at32(a.vectors.ptr, 3 * k);
+        var v: f64 = at32(a.vectors.ptr, 3 * k + 1);
+        if (f64_abs(u - 10.0) > 2.0001 || f64_abs(v) > 2.0001) { past = past + 1; }
+        if (f64_abs(u - 10.0) > 0.001) { moved = moved + 1; }
+        var speed: f64 = f64_sqrt(u * u + v * v);
+        if (speed > most) { most = speed; }
+        sum = sum + u;
+        k = k + 1;
+    }
+    assert_eq(past, 0, "... of no more than the intensity's part");
+    assert_gt(moved, 900, "... nearly everywhere");
+    near(a.max_speed, most, 0.00001, "... with the new greatest speed");
+    near(sum / 1024.0, 10.0, 1.0, "... about the same mean");
+    badal_wind_vector_field_drop(&b);
+    badal_wind_vector_field_clone(&b, &base);
+    badal_wind_vector_field_add_turbulence(&b, 0.0, 1000.0, 1);
+    badal_wind_vector_field_add_turbulence(&b, 0.3, 0.0, 1);
+    badal_wind_vector_field_add_turbulence(&b, f32_from(F64_NAN), 1000.0, 1);
+    b.nx = 7;
+    badal_wind_vector_field_add_turbulence(&b, 0.3, 1000.0, 1);
+    b.nx = 32;
+    assert_eq(badal_wind_vector_field_eq(&b, &base), 1,
+      "no intensity, no size, a NaN or a wrong grid: nothing happens");
+    badal_wind_vector_field_uniform_surface(&b, 8, 8, 0.0, 0.0, 0.0, 250.0, 0.0, 0.0);
+    badal_wind_vector_field_add_turbulence(&b, 0.5, 1000.0, 1);
+    var stirred = 0;
+    k = 0;
+    while (k < 192) {
+        if ((at32(b.vectors.ptr, k) == 0.0) == 0) { stirred = stirred + 1; }
+        k = k + 1;
+    }
+    assert_eq(stirred, 0, "calm air stays calm");
+    badal_wind_vector_field_drop(&a);
+    badal_wind_vector_field_drop(&b);
+    badal_wind_vector_field_drop(&base);
+}
+
+# Each record goes to JSON and back unchanged, and a document that is not one leaves the record as it was.
+fn json() {
+    test_group("to JSON and back");
+    var a: BadalAtmosphericSection;
+    var b: BadalAtmosphericSection;
+    badal_atmospheric_section_init(&a, 0);
+    badal_atmospheric_section_init(&b, 0);
+    badal_atmospheric_section_isa(&a, -5.5, 10.25, 3, 47000.0, 4);
+    badal_atmospheric_section_to_json(&a, text);
+    assert_eq(badal_atmospheric_section_from_json(&b, text.ptr, text.len, err), BADAL_ERR_NONE, "a section");
+    assert_eq(badal_atmospheric_section_eq(&a, &b), 1, "... the same");
+    text.len = 0;
+    assert_eq(badal_atmospheric_section_from_json(&b, "{}", 2, err), BADAL_ERR_DESERIALIZE, "an empty document");
+    assert_eq(badal_atmospheric_section_eq(&a, &b), 1, "... leaves it as it was");
+    badal_atmospheric_section_drop(&a);
+    badal_atmospheric_section_drop(&b);
+
+    var m: BadalCloudCoverageMap;
+    var n: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&m, 0);
+    badal_cloud_coverage_map_init(&n, 0);
+    badal_cloud_coverage_map_from_noise(&m, 5, 3, 1.5, -2.5, 100.0, 0.3, 700.0, 9);
+    badal_cloud_coverage_map_to_json(&m, text);
+    assert_eq(badal_cloud_coverage_map_from_json(&n, text.ptr, text.len, err), BADAL_ERR_NONE, "a cover");
+    assert_eq(badal_cloud_coverage_map_eq(&m, &n), 1, "... the same");
+    text.len = 0;
+    var bad = "{\"coverage\":[0.5],\"dimensions\":[1,-1],\"origin\":[0,0],\"spacing\":1}";
+    assert_eq(badal_cloud_coverage_map_from_json(&n, bad, strlen(bad), err), BADAL_ERR_DESERIALIZE, "a negative count");
+    assert_eq(badal_cloud_coverage_map_eq(&m, &n), 1, "... leaves it as it was");
+    badal_cloud_coverage_map_drop(&m);
+    badal_cloud_coverage_map_drop(&n);
+
+    var r: BadalPrecipitationMap;
+    var s: BadalPrecipitationMap;
+    badal_precipitation_map_init(&r, 0);
+    badal_precipitation_map_init(&s, 0);
+    badal_precipitation_map_uniform(&r, 2, 1, 0.5, 0.0, 500.0, 2.5, 1);
+    badal_precipitation_map_to_json(&r, text);
+    assert_eq(badal_precipitation_map_from_json(&s, text.ptr, text.len, err), BADAL_ERR_NONE, "rain");
+    assert_eq(badal_precipitation_map_eq(&r, &s), 1, "... the same");
+    reads("{\"rates\":[2.5,2.5],\"dimensions\":[2,1],\"origin\":[0.5,0.0],\"spacing\":500.0,"
+      + "\"precip_type\":1,\"max_rate\":2.5}",
+      "... as serde_json writes it");
+    badal_precipitation_map_drop(&r);
+    badal_precipitation_map_drop(&s);
+
+    var w: BadalWindVectorField;
+    var x: BadalWindVectorField;
+    badal_wind_vector_field_init(&w, 0);
+    badal_wind_vector_field_init(&x, 0);
+    badal_wind_vector_field_uniform_surface(&w, 3, 2, 1.0, 2.0, 3.0, 50.0, 7.5, -2.25);
+    badal_wind_vector_field_add_turbulence(&w, 0.4, 80.0, 5);
+    badal_wind_vector_field_to_json(&w, text);
+    assert_eq(badal_wind_vector_field_from_json(&x, text.ptr, text.len, err), BADAL_ERR_NONE, "a wind");
+    assert_eq(badal_wind_vector_field_eq(&w, &x), 1, "... the same");
+    text.len = 0;
+    badal_wind_vector_field_drop(&w);
+    badal_wind_vector_field_drop(&x);
+
+    var f: BadalCloudField;
+    var g: BadalCloudField;
+    badal_cloud_field_init(&f, 0);
+    badal_cloud_field_init(&g, 0);
+    badal_cloud_field_single_layer(&f, 2000.5, 499.25, 0.7, 255);
+    badal_cloud_field_to_json(&f, text);
+    assert_eq(badal_cloud_field_from_json(&g, text.ptr, text.len, err), BADAL_ERR_NONE, "a cloud");
+    assert_eq(badal_cloud_field_eq(&f, &g), 1, "... the same");
+    text.len = 0;
+    var many = "{\"layers\":[{\"base_altitude_m\":1,\"top_altitude_m\":2,\"coverage\":0.5,\"cloud_type\":256,"
+        + "\"optical_depth\":1}]}";
+    assert_eq(badal_cloud_field_from_json(&g, many, strlen(many), err), BADAL_ERR_DESERIALIZE,
+      "a kind that no u8 holds");
+    assert_eq(badal_cloud_field_eq(&f, &g), 1, "... leaves it as it was");
+    badal_cloud_field_drop(&f);
+    badal_cloud_field_drop(&g);
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    layers();
+    uniform();
+    cover();
+    gusts();
+    json();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

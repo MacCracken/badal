@@ -63,18 +63,55 @@
       Gauss-Legendre); FAO-56 R_a and daily clear-sky insolation (Gauss-Legendre); seeded
       cloud-cover and turbulence fields (fBm, PCG32)
 
-### Watch List
+## 2.0.0 — the port to Cyrius
+
+- [x] Every module and feature of 1.1.1, its tests, benches and example ([ADR 001](../adr/001-port-to-cyrius.md))
+- [x] One error limit: every result within 1 ulp of the exact one, the same bits on x86_64, aarch64 and Windows
+      ([ADR 002](../adr/002-one-error-limit.md))
+- [x] Every kind of difference from 1.1.1 recorded with both values ([conflicts.md](conflicts.md))
+- [ ] Released: `VERSION`, the changelog's date and the tag are the maintainer's
+
+## Better models
+
+1.1.1 documents these as simplified, and 2.0.0 has them as they were ([ADR 003](../adr/003-accuracy-over-parity.md)). Each better one
+would come beside the old, under a name of its own, and be held to the same limit. What a source says is to be read there before it is used:
+these are leads, not citations.
+
+| Now | Better | Module |
+|---|---|---|
+| Speed of sound: 331.3 + 0.606 T + 0.0124 RH | Cramer (1993), for humid air | bridge |
+| Condensation level: 125 m a degree (Espy) | `badal_lifting_condensation_level_exact` is there; Romps (2017) has a closed form with the heat capacities of moist air | cloud |
+| Vapour pressure: Bolton (1980), over water only | Wexler/Hardy or IAPWS over water, Murphy & Koop (2005) over ice, and with it a frost point | moisture |
+| Virtual temperature: 1 + 0.608 q | the ratio of the gas constants in full | atmosphere |
+| Moist lapse of 6 °C/km in the stability class | the lapse of the air's own temperature and pressure, `badal_moist_adiabatic_lapse_rate` | stability |
+| CAPE and CIN of one layer | `badal_sounding_cape_cin` is there; with virtual temperature, and mixed-layer and most-unstable parcels | stability |
+| Pseudo-adiabat with constant L and cp | L(T), and the heat of the vapour | stability |
+| Thermal wind at a reference 280 K | `badal_thermal_wind` takes the layer's mean temperature | wind |
+| Wind chill stops at 3 mph | Environment Canada's second equation for lighter winds; its limits are to be checked at the source | wind |
+| Rain rate from CAPE and the kind of cloud | a scheme on moisture flux or precipitable water | precipitation |
+| Snow ratio in three steps of temperature | one with humidity and the profile (Roebber et al., 2003) | precipitation |
+| Freezing level at 6.5 °C/km | from a sounding | precipitation |
+| Declination: a cosine of the day | Spencer (1971), or falak's Sun; and the equation of time | radiation |
+| Clear sky: S τ cos z | Bird & Hulstrom (1981) or Ineichen & Perez (2002), with the Sun's distance | radiation |
+| Diurnal range: one mixed layer over six hours | a surface energy balance through the day | radiation |
+| Sea breeze as a gravity current, slope wind without friction | scalings with friction and entrainment (Steyn 2003; Prandtl's slope flow) | mesoscale |
+| Heat island: Oke's exponent on a scale of its own | Oke (1973), P^0.27/(4.04 ū^0.56) | mesoscale |
+| SCP and STP without the CIN terms | SPC's current forms, −40/muCIN and (200 + CIN)/150 | severe |
+| Direct and diffuse light by cloud cover alone | Erbs et al. (1982), by the clearness index | bridge |
+| Frost risk as a heuristic | radiative cooling with the dew point and the wind | bridge |
+| Bulk transfer with a fixed 0.003; Jürges's h = 5.7 + 3.8 V | coefficients from the roughness and the stability (Monin-Obukhov) | thermal |
+
+## hisab
+
+The five gaps of [upstream-gaps.md](upstream-gaps.md): solvers, an integrator, quadrature and noise past f64 precision, and a PCG32
+constructor with a stream. As each closes there, badal's stand-in goes.
+
+## Watch List
 | Item | Area |
 |------|------|
 | Stratified background for vertical-slice convection (dθ′/dt = −w ∂θ̄/∂z) | coupling |
-| SPC CIN terms for SCP (−40/muCIN) and STP ((200 + CIN)/150) | severe |
 | Humidity term (e_s·C_h) in the MSLP reduction | pressure |
-| Calibrated Oke (1973) UHI option (P^0.27 / 4.04 ū^0.56) | mesoscale |
 | `CloudType` / `PrecipitationType` ↔ soorat `u8` code helpers | integration |
 | Equivalent potential temperature (theta-e) — the pseudo-adiabat is in place | atmosphere |
-| Virtual-temperature correction and mixed-layer / most-unstable parcels in `sounding_cape_cin` | stability |
-| Ice saturation / frost point | moisture |
 | Foehn/chinook winds | mesoscale |
 | SHIP (significant hail parameter) | severe |
-| Equation of time (clock → solar time) | radiation |
-| Spencer (1971) higher-accuracy declination | radiation |

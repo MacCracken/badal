@@ -1,0 +1,672 @@
+# stability.cyr — whether air that is moved up goes on rising: the lapse rates, the stability indices, and the energy
+# of convection.
+
+# How the air answers to being lifted. Append-only, compared as integers.
+enum BadalStabilityClass {
+    BADAL_STABILITY_STABLE = 0;                          # it sinks back
+    BADAL_STABILITY_NEUTRAL = 1;                         # it stays where it is put
+    BADAL_STABILITY_UNSTABLE = 2;                        # it goes on rising
+}
+
+# How many there are.
+const _BADAL_STABILITY_CLASSES = 3;
+
+# The class's name, in JSON as well, or "Unknown".
+#must_use
+#pure
+fn badal_stability_class_name(class): cstring {
+    match class {
+        BADAL_STABILITY_STABLE => { return "Stable"; }
+        BADAL_STABILITY_NEUTRAL => { return "Neutral"; }
+        BADAL_STABILITY_UNSTABLE => { return "Unstable"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The class of an environment whose temperature falls by environmental_lapse K/m: neutral within 0.0003 K/m of the
+# reference, 0.0098 K/m for dry air and 0.006 for saturated air, unstable above it and stable below. Stable for a NaN.
+#must_use
+fn badal_classify_stability(environmental_lapse: f64, is_saturated): i64 {
+    var off: BadalTd;
+    var reference: *BadalTd = &_BADAL_TD_DRY_ADIABATIC_LAPSE;
+    if (is_saturated != 0) { reference = &_BADAL_TD_MOIST_ADIABATIC_LAPSE; }
+    _badal_td_neg(&off, reference);
+    _badal_td_add_d(&off, &off, environmental_lapse);
+    var size: BadalTd;
+    _badal_td_abs(&size, &off);
+    if (_badal_td_lt(&size, &_BADAL_TD_NEUTRAL_BAND) == 1) { return BADAL_STABILITY_NEUTRAL; }
+    if (off.h > 0.0) { return BADAL_STABILITY_UNSTABLE; }
+    return BADAL_STABILITY_STABLE;
+}
+
+# g (warm - cool)/env × depth, or 0 where the difference or the depth is not above 0, or env is not.
+#must_use
+fn _badal_layer_energy(warm: f64, cool: f64, env: f64, depth_m: f64): f64 {
+    if (env <= 0.0 || depth_m <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_sum_dd(&r, warm, -cool);
+    if (r.h <= 0.0) { return 0.0; }
+    _badal_td_mul(&r, &r, &_BADAL_TD_G);
+    _badal_td_mul_d(&r, &r, depth_m);
+    _badal_td_div_d(&r, &r, env);
+    return _badal_td_round(&r);
+}
+
+# The convective available potential energy (J/kg) of one layer (m) through which a parcel is warmer (K) than its
+# surroundings: g (T_p - T_e)/T_e × depth. 0 where it is not warmer.
+#must_use
+fn badal_cape_simple(parcel_temp_k: f64, env_temp_k: f64, depth_m: f64): f64 {
+    return _badal_layer_energy(parcel_temp_k, env_temp_k, env_temp_k, depth_m);
+}
+
+# The convective inhibition (J/kg, not negative) of one layer through which a parcel is cooler: g (T_e - T_p)/T_e ×
+# depth.
+#must_use
+fn badal_cin_simple(parcel_temp_k: f64, env_temp_k: f64, depth_m: f64): f64 {
+    return _badal_layer_energy(env_temp_k, parcel_temp_k, env_temp_k, depth_m);
+}
+
+# The lifted index (K): the environment's temperature at 500 hPa less the parcel's. Negative is unstable.
+#must_use
+fn badal_lifted_index(env_temp_500mb: f64, parcel_temp_500mb: f64): f64 {
+    return env_temp_500mb - parcel_temp_500mb;
+}
+
+# The K index: (T₈₅₀ - T₅₀₀) + Td₈₅₀ - (T₇₀₀ - Td₇₀₀), °C. Above 30 thunderstorms are
+# likely.
+#must_use
+fn badal_k_index(t_850: f64, t_500: f64, td_850: f64, t_700: f64, td_700: f64): f64 {
+    var x: f64[5];
+    x[0] = t_850;
+    x[1] = -t_500;
+    x[2] = td_850;
+    x[3] = -t_700;
+    x[4] = td_700;
+    return _badal_sum(&x, 5);
+}
+
+# The Total Totals index: (T₈₅₀ - T₅₀₀) + (Td₈₅₀ - T₅₀₀), °C. Above 44 thunderstorms are
+# possible, above 52 severe ones.
+#must_use
+fn badal_total_totals(t_850: f64, t_500: f64, td_850: f64): f64 {
+    var x: f64[4];
+    x[0] = t_850;
+    x[1] = -t_500;
+    x[2] = td_850;
+    x[3] = -t_500;
+    return _badal_sum(&x, 4);
+}
+
+# The lapse rate of saturated air (K/m) at a temperature (K) and a pressure (Pa): (g/cp)(1 + L r/(R T))/(1 + L² r/(cp
+# Rv T²)) with r its mixing ratio. At or below the air's saturation vapour pressure it is the limit for r without
+# bound, g Rv T/(R L). The dry adiabatic rate, 0.0098, for a temperature or a pressure at or below 0.
+#must_use
+fn badal_moist_adiabatic_lapse_rate(temperature_k: f64, pressure_pa: f64): f64 {
+    if (temperature_k <= 0.0 || pressure_pa <= 0.0) { return BADAL_DRY_ADIABATIC_LAPSE; }
+    var e: BadalTd;
+    var rest: BadalTd;
+    var top: BadalTd;
+    var bottom: BadalTd;
+    _badal_celsius_td(&e, temperature_k);
+    _badal_saturation_td(&e, &e);
+    _badal_td_rsub_d(&rest, pressure_pa, &e);
+    if (rest.h < 0.0) { _badal_td_set(&rest, 0.0); }     # with both terms times P - e, that is the limit
+    _badal_td_mul(&e, &e, &_BADAL_TD_EPSILON);
+    _badal_td_div_d(&e, &e, temperature_k);
+    _badal_td_mul(&top, &e, &_BADAL_TD_GAMMA_TOP);
+    _badal_td_add(&top, &top, &rest);
+    _badal_td_div_d(&e, &e, temperature_k);
+    _badal_td_mul(&bottom, &e, &_BADAL_TD_GAMMA_BOTTOM);
+    _badal_td_add(&bottom, &bottom, &rest);
+    _badal_td_div(&top, &top, &bottom);
+    _badal_td_mul(&top, &top, &_BADAL_TD_G_OVER_CP);
+    return _badal_td_round(&top);
+}
+
+# The Brunt-Väisälä frequency squared (1/s²): (g/θ) dθ/dz for a potential temperature θ (K) and its gradient
+# (K/m). Above 0 the air is stable. 0 for a θ at or below 0.
+#must_use
+fn badal_brunt_vaisala_squared(potential_temp_k: f64, d_theta_dz: f64): f64 {
+    if (potential_temp_k <= 0.0) { return 0.0; }
+    var r: BadalTd;
+    _badal_td_mul_d(&r, &_BADAL_TD_G, d_theta_dz);
+    _badal_td_div_d(&r, &r, potential_temp_k);
+    return _badal_td_round(&r);
+}
+
+# ── a parcel lifted ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+# r = ln(p/p₀) for two pressures above 0, as good near 0 as anywhere: finite, whatever they are.
+fn _badal_log_ratio(r: *BadalTd, p: f64, p0: f64): i64 {
+    _badal_td_set(r, p);
+    var ratio: f64 = p / p0;
+    if (ratio > 0.5 && ratio < 2.0) {
+        _badal_td_div_d(r, r, p0);
+        return _badal_td_ln(r, r);
+    }
+    var below: BadalTd;
+    _badal_td_set(&below, p0);
+    _badal_td_ln(&below, &below);
+    _badal_td_ln(r, r);
+    return _badal_td_sub(r, r, &below);
+}
+
+# r = ln(e_s(0 °C)/p).
+fn _badal_vapour_start(r: *BadalTd, p: f64): i64 {
+    _badal_td_set(r, p);
+    _badal_td_ln(r, r);
+    return _badal_td_sub(r, &_BADAL_TD_LN_E_S0, r);
+}
+
+# The error of a path that _badal_moist_adiabat_td refused, as `status` says.
+fn _badal_fail_path(err: *BadalError, status, from_pa: f64, to_pa: f64): i64 {
+    if (status < 0) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION,
+          "the pseudo-adiabat from {} Pa to {} Pa is out of an f64's range", load64(&from_pa),
+          load64(&to_pa));
+    }
+    return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE,
+      "saturated air from {} Pa to {} Pa comes to its own saturation vapor pressure, where it has no mixing ratio",
+      load64(&from_pa), load64(&to_pa));
+}
+
+# Puts the temperature (K) of a saturated parcel at `out` after it has been lifted, or lowered, along the pseudo-adiabat
+# from one pressure (Pa) to another: the solution of dT/d(ln P) = (R T + L r)/(cp + L² r/(Rv T²)) itself. Returns
+# BADAL_ERR_INVALID_TEMPERATURE for a start that is not finite or not above absolute zero, and
+# BADAL_ERR_INVALID_PRESSURE for a pressure that is not finite or not above 0, or a path that comes to the air's own
+# saturation vapour pressure.
+fn badal_moist_adiabat_temperature(start_temp_k: f64, start_pressure_pa: f64, end_pressure_pa: f64, out,
+  err: *BadalError): i64 {
+    var e = _badal_check_kelvin(start_temp_k, err);
+    if (e == BADAL_ERR_NONE) { e = _badal_check_pressure(start_pressure_pa, err); }
+    if (e == BADAL_ERR_NONE) { e = _badal_check_pressure(end_pressure_pa, err); }
+    if (e != BADAL_ERR_NONE) { return e; }
+    var t: BadalTd;
+    var y: BadalTd;
+    var change: BadalTd;
+    _badal_td_set(&t, start_temp_k);
+    _badal_vapour_start(&y, start_pressure_pa);
+    _badal_log_ratio(&change, end_pressure_pa, start_pressure_pa);
+    var status = _badal_moist_adiabat_td(&t, &t, &y, &change);
+    if (status <= 0) { return _badal_fail_path(err, status, start_pressure_pa, end_pressure_pa); }
+    var r: f64 = _badal_td_round(&t);
+    store64(out, load64(&r));
+    return BADAL_ERR_NONE;
+}
+
+# r = the temperature (K) at a pressure of a parcel lifted from the surface.
+fn _badal_parcel_td(r: *BadalTd, temp_celsius: f64, dew_point_celsius: f64, surface_pa: f64, target_pa: f64,
+  err: *BadalError): i64 {
+    var e = _badal_check_pressure(target_pa, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    var row: f64[9];
+    var start: BadalTd;
+    e = _badal_lcl_celsius(&row, &start, temp_celsius, dew_point_celsius, surface_pa, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    var change: BadalTd;
+    var y: BadalTd;
+    _badal_log_ratio(&change, target_pa, surface_pa);
+    if (_badal_td_lt(&change, &row + _BADAL_LCL_RISE) == 0) {
+        _badal_td_mul(&change, &change, &_BADAL_TD_KAPPA);
+        _badal_td_exp(&change, &change);
+        _badal_td_mul(r, &start, &change);
+        return BADAL_ERR_NONE;
+    }
+    _badal_vapour_start(&y, surface_pa);
+    _badal_td_sub(&y, &y, &row + _BADAL_LCL_RISE);
+    _badal_td_sub(&change, &change, &row + _BADAL_LCL_RISE);
+    var status = _badal_moist_adiabat_td(r, &row + _BADAL_LCL_TEMPERATURE, &y, &change);
+    if (status <= 0) { return _badal_fail_path(err, status, surface_pa, target_pa); }
+    return BADAL_ERR_NONE;
+}
+
+# Puts the temperature (K) at `target_pressure_pa` of a parcel lifted from the surface at `out`: along the dry adiabat
+# to its condensation level and the pseudo-adiabat above it. The errors are badal_lifting_condensation_level_exact's and
+# badal_moist_adiabat_temperature's.
+fn badal_parcel_temperature(surface_temp_celsius: f64, surface_dew_point_celsius: f64, surface_pressure_pa: f64,
+  target_pressure_pa: f64, out, err: *BadalError): i64 {
+    var t: BadalTd;
+    var e = _badal_parcel_td(&t, surface_temp_celsius, surface_dew_point_celsius, surface_pressure_pa,
+      target_pressure_pa, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    var r: f64 = _badal_td_round(&t);
+    store64(out, load64(&r));
+    return BADAL_ERR_NONE;
+}
+
+# Puts the surface-based lifted index (K) at `out`: the environment's temperature at 500 hPa (°C) less that of a parcel
+# lifted there from the surface. The errors are badal_parcel_temperature's.
+fn badal_lifted_index_from_surface(surface_temp_celsius: f64, surface_dew_point_celsius: f64, surface_pressure_pa: f64,
+  env_temp_500mb_celsius: f64, out, err: *BadalError): i64 {
+    var t: BadalTd;
+    var e = _badal_parcel_td(&t, surface_temp_celsius, surface_dew_point_celsius, surface_pressure_pa, 50000.0, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    _badal_td_sub(&t, &_BADAL_TD_KELVIN, &t);
+    _badal_td_add_d(&t, &t, env_temp_500mb_celsius);
+    var r: f64 = _badal_td_round(&t);
+    store64(out, load64(&r));
+    return BADAL_ERR_NONE;
+}
+
+# ── the energy of convection over a sounding ────────────────────────────────────────────────────────────────────────
+
+# What a sounding gives a parcel lifted from its lowest level.
+struct BadalCapeCin {
+    # the energy it gains between its free convection's level and its equilibrium level (J/kg)
+    cape: f64;
+    cin: f64;                            # what it needs to get that far (J/kg, not negative)
+    # 1 when it is warmer than its surroundings somewhere above its condensation level
+    has_lfc;
+    lfc_pressure_pa: f64;                # and where that begins (Pa); 0 without one, and then cape and cin are 0
+    has_el;                              # 1 when it is then cooler again below the sounding's top
+    el_pressure_pa: f64;                 # and where that begins for good (Pa); 0 without one, and cape is up to the top
+}
+
+# How the buoyancy has gone so far, from the surface up. Heights are v = ln(P_surface/P).
+enum _BadalWalk {
+    # ∫ (T_parcel - T_env) dv where it is above 0, over the level of free convection (K)
+    _BADAL_WALK_CAPE = 0;
+    _BADAL_WALK_CIN = 24;                # where it is below 0, under it
+    _BADAL_WALK_LFC = 48;
+    _BADAL_WALK_EL = 72;
+    _BADAL_WALK_CONDENSATION = 96;       # the condensation level
+    _BADAL_WALK_ORIGIN = 120;            # the height the series counts from
+    _BADAL_WALK_FLAGS = 144;             # i64s: whether there is an LFC, whether an EL, and the last sign
+    _BADAL_WALK_SIZE = 21;               # f64s
+}
+
+# Takes in the stretch [s0, s1] of the buoyancy's series b, all of one sign.
+fn _badal_walk_take(walk, b, s0: *BadalTd, s1: *BadalTd, sign): i64 {
+    if (sign == 0 || _badal_td_lt(s0, s1) == 0) { return 0; }
+    var flags = walk + _BADAL_WALK_FLAGS;
+    var from: BadalTd;
+    _badal_td_add(&from, walk + _BADAL_WALK_ORIGIN, s0);
+    if (sign > 0) {
+        if (load64(flags) == 0 && _badal_td_lt(&from, walk + _BADAL_WALK_CONDENSATION) == 0) {
+            store64(flags, 1);
+            _badal_td_copy(walk + _BADAL_WALK_LFC, &from);
+        }
+        store64(flags + 8, 0);
+    } elif (load64(flags) == 1 && load64(flags + 16) > 0) {
+        store64(flags + 8, 1);
+        _badal_td_copy(walk + _BADAL_WALK_EL, &from);
+    }
+    store64(flags + 16, sign);
+    var to = 0;
+    if (load64(flags) == 1 && sign > 0) { to = walk + _BADAL_WALK_CAPE; }
+    if (load64(flags) == 0 && sign < 0) { to = walk + _BADAL_WALK_CIN; }
+    if (to == 0) { return 0; }
+    var whole: f64[126];                                 # the integral's series
+    _badal_td_set(&whole, 0.0);
+    var k = 0;
+    while (k <= _BADAL_DEGREE) {
+        _badal_td_div_d(&whole + 24 * (k + 1), b + 24 * k, f64_from(k + 1));
+        k = k + 1;
+    }
+    var area: BadalTd;
+    var below: BadalTd;
+    _badal_poly(&area, &whole, _BADAL_DEGREE + 1, s1);
+    _badal_poly(&below, &whole, _BADAL_DEGREE + 1, s0);
+    _badal_td_sub(&area, &area, &below);
+    return _badal_td_add(to, to, &area);
+}
+
+# r = where the polynomial c of a degree, monotone in [s0, s1], passes 0 between ends of opposite signs.
+fn _badal_poly_root(r: *BadalTd, c, degree, s0: *BadalTd, s1: *BadalTd): i64 {
+    var lo: BadalTd;
+    var hi: BadalTd;
+    var x: BadalTd;
+    var y: BadalTd;
+    var d: BadalTd;
+    _badal_td_copy(&lo, s0);
+    _badal_td_copy(&hi, s1);
+    _badal_poly(&y, c, degree, s0);
+    var rises = y.h < 0.0;
+    _badal_td_add(&x, &lo, &hi);
+    _badal_td_mul_d(&x, &x, 0.5);
+    var k = 0;
+    while (k < 400) {
+        _badal_poly_slope(&y, &d, c, degree, &x);
+        if (y.h == 0.0) { return _badal_td_copy(r, &x); }
+        if ((y.h < 0.0) == rises) { _badal_td_copy(&lo, &x); } else { _badal_td_copy(&hi, &x); }
+        _badal_td_div(&y, &y, &d);
+        var small: f64 = f64_abs(x.h) * _BADAL_TD_CLOSE;
+        _badal_td_sub(&d, &x, &y);
+        if (f64_is_finite(y.h) == 1 && f64_abs(y.h) <= small) { return _badal_td_copy(r, &d); }
+        if (_badal_td_lt(&lo, &d) == 0 || _badal_td_lt(&d, &hi) == 0) {
+            _badal_td_add(&d, &lo, &hi);
+            _badal_td_mul_d(&d, &d, 0.5);
+        }
+        _badal_td_copy(&x, &d);
+        k = k + 1;
+    }
+    return _badal_td_copy(r, &x);
+}
+
+# Takes in [s0, s1], on which b is monotone: one stretch, or two with a crossing between them.
+fn _badal_walk_monotone(walk, b, s0: *BadalTd, s1: *BadalTd): i64 {
+    var y0: BadalTd;
+    var y1: BadalTd;
+    _badal_poly(&y0, b, _BADAL_DEGREE, s0);
+    _badal_poly(&y1, b, _BADAL_DEGREE, s1);
+    var sign0 = (y0.h > 0.0) - (y0.h < 0.0);
+    var sign1 = (y1.h > 0.0) - (y1.h < 0.0);
+    if (sign0 == 0) { sign0 = sign1; }
+    if (sign1 == 0) { sign1 = sign0; }
+    if (sign0 == sign1) { return _badal_walk_take(walk, b, s0, s1, sign0); }
+    var x: BadalTd;
+    _badal_poly_root(&x, b, _BADAL_DEGREE, s0, s1);
+    _badal_walk_take(walk, b, s0, &x, sign0);
+    return _badal_walk_take(walk, b, &x, s1, sign1);
+}
+
+# Takes in the stretch [s0, s1] of the buoyancy's series b, finding every place where it passes 0. The stretch is halved
+# until one half's value is too far from 0 to reach it, or its slope is, so that it is monotone, or its bend, so that it
+# has one turn at most: each by the greatest size that the next derivative can have. `b1` has the coefficients of b's
+# derivative, and `bounds` those three sizes.
+fn _badal_walk_stretch(walk, b, b1, bounds, s0: *BadalTd, s1: *BadalTd, depth): i64 {
+    var mid: BadalTd;
+    var half: BadalTd;
+    var y: BadalTd;
+    var d: BadalTd;
+    var dd: BadalTd;
+    var ignored: BadalTd;
+    _badal_td_add(&mid, s0, s1);
+    _badal_td_mul_d(&mid, &mid, 0.5);
+    _badal_td_sub(&half, &mid, s0);
+    if (half.h <= 0.0) { return 0; }
+    _badal_poly_slope(&y, &d, b, _BADAL_DEGREE, &mid);
+    var most: f64 = load64(bounds);
+    if (f64_abs(y.h) > most * half.h) {
+        return _badal_walk_take(walk, b, s0, s1, (y.h > 0.0) - (y.h < 0.0));
+    }
+    most = load64(bounds + 8);
+    if (f64_abs(d.h) > most * half.h) { return _badal_walk_monotone(walk, b, s0, s1); }
+    _badal_poly_slope(&ignored, &dd, b1, _BADAL_DEGREE - 1, &mid);
+    most = load64(bounds + 16);
+    if (f64_abs(dd.h) > most * half.h) {
+        var d0: BadalTd;
+        var d1: BadalTd;
+        _badal_poly(&d0, b1, _BADAL_DEGREE - 1, s0);
+        _badal_poly(&d1, b1, _BADAL_DEGREE - 1, s1);
+        if ((d0.h < 0.0 && d1.h > 0.0) || (d0.h > 0.0 && d1.h < 0.0)) {
+            var turn: BadalTd;
+            _badal_poly_root(&turn, b1, _BADAL_DEGREE - 1, s0, s1);
+            _badal_walk_monotone(walk, b, s0, &turn);
+            return _badal_walk_monotone(walk, b, &turn, s1);
+        }
+        return _badal_walk_monotone(walk, b, s0, s1);
+    }
+    # value, slope and bend are all 0 to 2^-60 here: there is no sign to find
+    if (depth == 0) {
+        return _badal_walk_take(walk, b, s0, s1, (y.h > 0.0) - (y.h < 0.0));
+    }
+    _badal_walk_stretch(walk, b, b1, bounds, s0, &mid, depth - 1);
+    return _badal_walk_stretch(walk, b, b1, bounds, &mid, s1, depth - 1);
+}
+
+# Takes in the parcel's series c from s0 to s1 against a level's: the environment's temperature is `env` + `rate` s
+# there.
+fn _badal_walk_level(walk, c, env: *BadalTd, rate: *BadalTd, s0: *BadalTd, s1: *BadalTd): i64 {
+    var b: f64[123];
+    var b1: f64[123];
+    var bounds: f64[3];
+    memcpy(&b, c, 8 * _BADAL_SERIES);
+    _badal_td_sub(&b, &b, env);
+    _badal_td_sub(&b + 24, &b + 24, rate);
+    bounds[0] = 0.0;
+    bounds[1] = 0.0;
+    bounds[2] = 0.0;
+    var k = _BADAL_DEGREE;
+    while (k >= 1) {                                     # Σ k |b_k| s1^(k-1) and the like
+        var size: f64 = load64(&b + 24 * k);
+        size = f64_abs(size) * f64_from(k);
+        bounds[0] = bounds[0] * s1.h + size;
+        size = size * f64_from(k - 1);
+        if (k >= 2) { bounds[1] = bounds[1] * s1.h + size; }
+        size = size * f64_from(k - 2);
+        if (k >= 3) { bounds[2] = bounds[2] * s1.h + size; }
+        _badal_td_mul_d(&b1 + 24 * (k - 1), &b + 24 * k, f64_from(k));
+        k = k - 1;
+    }
+    k = 0;
+    while (k < 3) {
+        bounds[k] = bounds[k] * 1.0000001;               # past what its own arithmetic lost
+        k = k + 1;
+    }
+    return _badal_walk_stretch(walk, &b, &b1, &bounds, s0, s1, 60);
+}
+
+# Checks a sounding's levels: BADAL_ERR_NONE, or the code of the first rule it breaks.
+fn _badal_check_sounding(pressure_pa, temperature_k, n, err: *BadalError): i64 {
+    if (n < 2) { return _badal_fail(err, BADAL_ERR_COMPUTATION, "a sounding needs at least two levels, got {i}", n,
+          0); }
+    var i = 0;
+    var before: f64 = F64_POS_INF;
+    while (i < n) {
+        var p: f64 = load64(pressure_pa + 8 * i);
+        if ((p > 0.0 && p < before) == 0) {
+            return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE,
+              "sounding pressures must be positive, finite and strictly decreasing", 0, 0);
+        }
+        before = p;
+        i = i + 1;
+    }
+    i = 0;
+    while (i < n) {
+        var t: f64 = load64(temperature_k + 8 * i);
+        if ((t > 0.0 && f64_is_finite(t) == 1) == 0) {
+            return _badal_fail(err, BADAL_ERR_INVALID_TEMPERATURE,
+              "sounding temperatures must be finite and above absolute zero", 0, 0);
+        }
+        i = i + 1;
+    }
+    return BADAL_ERR_NONE;
+}
+
+# Puts at `out` the CAPE and the CIN of a parcel lifted from the lowest level of a sounding: n pressures (Pa) from the
+# surface up, strictly falling, and the temperature (K) of the environment at each, as arrays of f64s. The parcel starts
+# at the first level with the dew point `surface_dew_point_k` (saturated if that is above the temperature) and rises as
+# in badal_parcel_temperature; between levels the environment's temperature is linear in ln P.
+#
+# CAPE is R ∫ (T_parcel - T_env) d ln P over where the parcel is the warmer from its level of free convection up, and
+# CIN the size of the same integral over where it is the cooler below that. The level of free convection is the lowest
+# at or above the condensation level from which the parcel is warmer, and the equilibrium level the last above that from
+# which it is cooler. The integrals and the levels are exact: the parcel's temperature is a series on each stretch,
+# which is integrated and solved as one. Temperatures are not made virtual.
+#
+# Returns BADAL_ERR_COMPUTATION for fewer than two levels, BADAL_ERR_INVALID_PRESSURE for pressures that are not
+# positive, finite and strictly falling, or air that comes to its own saturation vapour pressure,
+# BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not finite or not above absolute zero, and
+# badal_lifting_condensation_level_exact's errors.
+fn badal_sounding_cape_cin(pressure_pa, temperature_k, n, surface_dew_point_k: f64, out: *BadalCapeCin,
+  err: *BadalError): i64 {
+    var e = _badal_check_sounding(pressure_pa, temperature_k, n, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    if (f64_is_finite(surface_dew_point_k) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_TEMPERATURE, "a dew point of {} K is not finite",
+          load64(&surface_dew_point_k), 0);
+    }
+    var surface_pa: f64 = load64(pressure_pa);
+    var surface_k: f64 = load64(temperature_k);
+    var row: f64[9];
+    var start: BadalTd;
+    var dew: BadalTd;
+    var spread: BadalTd;
+    _badal_td_set(&start, surface_k);
+    _badal_celsius_td(&dew, surface_dew_point_k);
+    _badal_td_sum_dd(&spread, surface_k, -surface_dew_point_k);
+    e = _badal_lcl_td(&row, &start, &dew, &spread, surface_pa, err);
+    if (e != BADAL_ERR_NONE) { return e; }
+    var walk: f64[21];
+    var way: f64[21];
+    var c: f64[123];                                     # the parcel's series on the piece it is on
+    var base: *BadalTd = _badal_td_at(&way, _BADAL_WAY_BASE);
+    var top: *BadalTd = _badal_td_at(&way, _BADAL_WAY_TOP);
+    memset(&walk, 0, 8 * _BADAL_WALK_SIZE);
+    memset(&way, 0, 8 * _BADAL_WAY_SIZE);
+    _badal_td_neg(&walk + _BADAL_WALK_CONDENSATION, &row + _BADAL_LCL_RISE);
+    _badal_td_copy(&way + _BADAL_WAY_CONDENSATION, &walk + _BADAL_WALK_CONDENSATION);
+    _badal_td_copy(&way + _BADAL_WAY_SATURATED, &row + _BADAL_LCL_TEMPERATURE);
+    _badal_td_copy(&way + _BADAL_WAY_NOW, &start);
+    _badal_vapour_start(&way + _BADAL_WAY_VAPOUR, surface_pa);
+    _badal_log_ratio(&way + _BADAL_WAY_END, surface_pa, load64(pressure_pa + 8 * (n - 1)));
+    var here: BadalTd;                                   # how far it has been taken in
+    var foot: BadalTd;                                   # the level's foot and top
+    var head: BadalTd;
+    var env: BadalTd;
+    var rate: BadalTd;
+    var stop: BadalTd;
+    var s0: BadalTd;
+    var s1: BadalTd;
+    _badal_td_set(&here, 0.0);
+    _badal_td_set(&foot, 0.0);
+    var i = 1;
+    while (i < n) {
+        _badal_log_ratio(&head, surface_pa, load64(pressure_pa + 8 * i));
+        var t0: f64 = load64(temperature_k + 8 * (i - 1));
+        var t1: f64 = load64(temperature_k + 8 * i);
+        _badal_td_sum_dd(&rate, t1, -t0);
+        _badal_td_sub(&stop, &head, &foot);
+        _badal_td_div(&rate, &rate, &stop);
+        while (_badal_td_lt(&here, &head) == 1) {
+            if (_badal_td_lt(&here, top) == 0) {         # the next piece of the parcel's way
+                e = _badal_next_piece(&way, &c);
+                if (e <= 0) { return _badal_fail_path(err, e, surface_pa, load64(pressure_pa + 8 * (n - 1))); }
+                _badal_td_copy(&walk + _BADAL_WALK_ORIGIN, base);
+            }
+            _badal_td_copy(&stop, &head);
+            if (_badal_td_lt(top, &stop) == 1) { _badal_td_copy(&stop, top); }
+            _badal_td_sub(&s0, &here, base);
+            _badal_td_sub(&s1, &stop, base);
+            _badal_td_sub(&env, base, &foot);
+            _badal_td_mul(&env, &env, &rate);
+            _badal_td_add_d(&env, &env, t0);
+            _badal_walk_level(&walk, &c, &env, &rate, &s0, &s1);
+            _badal_td_copy(&here, &stop);
+        }
+        _badal_td_copy(&foot, &head);
+        i = i + 1;
+    }
+    var flags = &walk + _BADAL_WALK_FLAGS;
+    out.cape = 0.0;
+    out.cin = 0.0;
+    out.has_lfc = load64(flags);
+    out.has_el = load64(flags + 8);
+    out.lfc_pressure_pa = 0.0;
+    out.el_pressure_pa = 0.0;
+    if (out.has_lfc == 0) { return BADAL_ERR_NONE; }
+    _badal_td_mul(&stop, &walk + _BADAL_WALK_CAPE, &_BADAL_TD_R_AIR);
+    out.cape = _badal_td_round(&stop);
+    _badal_td_mul(&stop, &walk + _BADAL_WALK_CIN, &_BADAL_TD_R_AIR);
+    _badal_td_abs(&stop, &stop);
+    out.cin = _badal_td_round(&stop);
+    out.lfc_pressure_pa = _badal_pressure_over(surface_pa, &walk + _BADAL_WALK_LFC);
+    if (out.has_el == 1) { out.el_pressure_pa = _badal_pressure_over(surface_pa, &walk + _BADAL_WALK_EL); }
+    return BADAL_ERR_NONE;
+}
+
+# P e^(-v).
+#must_use
+fn _badal_pressure_over(surface_pa: f64, v: *BadalTd): f64 {
+    var r: BadalTd;
+    _badal_td_neg(&r, v);
+    _badal_td_exp(&r, &r);
+    _badal_td_mul_d(&r, &r, surface_pa);
+    return _badal_td_round(&r);
+}
+
+# Where a lifted parcel's way is, a row of eight triple-doubles. Heights are v = ln(P_surface/P).
+enum _BadalWay {
+    _BADAL_WAY_BASE = 0;                 # the foot of the piece it is on, and its top
+    _BADAL_WAY_TOP = 24;
+    _BADAL_WAY_NOW = 48;                 # the temperature at the top (K)
+    _BADAL_WAY_VAPOUR = 72;              # ln(e_s(0 °C)/P) at the surface
+    _BADAL_WAY_CONDENSATION = 96;        # the condensation level's height, and the temperature there (K)
+    _BADAL_WAY_SATURATED = 120;
+    _BADAL_WAY_END = 144;                # how far it goes
+    _BADAL_WAY_SIZE = 21;                # f64s
+}
+
+# Moves the parcel to the next piece of its way, as far as one series reaches but not past the condensation level or the
+# end, and puts its temperature's series in the height over the piece's foot at c. Returns _badal_moist_adiabat_td's
+# status.
+fn _badal_next_piece(way, c): i64 {
+    var base: *BadalTd = _badal_td_at(way, _BADAL_WAY_BASE);
+    var top: *BadalTd = _badal_td_at(way, _BADAL_WAY_TOP);
+    var now: *BadalTd = _badal_td_at(way, _BADAL_WAY_NOW);
+    var condensation: *BadalTd = _badal_td_at(way, _BADAL_WAY_CONDENSATION);
+    var limit: *BadalTd = _badal_td_at(way, _BADAL_WAY_END);
+    var dry = _badal_td_lt(top, condensation);
+    var y: BadalTd;
+    _badal_td_copy(base, top);
+    _badal_td_add(&y, way + _BADAL_WAY_VAPOUR, base);
+    if (dry == 1) {
+        _badal_dry_series(c, now);
+        if (_badal_td_lt(condensation, limit) == 1) { limit = condensation; }
+    } else {
+        if (_badal_td_lt(condensation, base) == 0) { _badal_td_copy(now, way + _BADAL_WAY_SATURATED); }
+        if (_badal_moist_series(c, now, &y) == 0) { return 0; }
+    }
+    var reach: f64 = _badal_series_reach(c);
+    if ((reach > 0.0) == 0) { return -1; }
+    _badal_td_add_d(top, base, reach);
+    if (_badal_td_lt(top, limit) == 0) { _badal_td_copy(top, limit); }
+    var s: BadalTd;
+    _badal_td_sub(&s, base, top);                        # the series is in ln P, which falls
+    _badal_poly(now, c, _BADAL_DEGREE, &s);
+    if (dry == 0 && _badal_boils(c, &y, &s, now) == 1) { return 0; }
+    var k = 1;
+    while (k <= _BADAL_DEGREE) {
+        _badal_td_neg(c + 24 * k, c + 24 * k);
+        k = k + 2;
+    }
+    return 1;
+}
+
+# ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Appends a stability class as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER
+# for a class there is none of, or BADAL_ERR_OUT_OF_MEMORY; on both `out` is as it was.
+fn badal_stability_class_to_json(value, out: *BadalBuf): i64 {
+    return _badal_json_write_variant(value, &badal_stability_class_name, _BADAL_STABILITY_CLASSES, out);
+}
+
+# Reads the `n` bytes at `p` as the JSON of one into the word at `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_stability_class_from_json(out, p, n, err: *BadalError): i64 {
+    return _badal_json_read_variant(out, p, n, err, &badal_stability_class_name, _BADAL_STABILITY_CLASSES);
+}
+
+# Appends the energies as JSON to `out`, a level there is none of as null. Returns BADAL_ERR_NONE, or
+# BADAL_ERR_OUT_OF_MEMORY with `out` as it was.
+fn badal_cape_cin_to_json(c: *BadalCapeCin, out: *BadalBuf): i64 {
+    var before = out.len;
+    var e = _badal_buf_cstr(out, "{") | _badal_json_put_key(out, "cape") | _badal_json_put_f64(out, c.cape);
+    e = e | _badal_json_put_key(out, "cin") | _badal_json_put_f64(out, c.cin);
+    e = e | _badal_json_put_key(out, "lfc_pressure_pa") | _badal_json_put_option(out, c.has_lfc, c.lfc_pressure_pa);
+    e = e | _badal_json_put_key(out, "el_pressure_pa") | _badal_json_put_option(out, c.has_el, c.el_pressure_pa);
+    e = e | _badal_buf_cstr(out, "}");
+    if (e != BADAL_ERR_NONE) { out.len = before; }
+    return e;
+}
+
+# Reads the `n` bytes at `p` as the JSON of such energies into `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_cape_cin_from_json(out: *BadalCapeCin, p, n, err: *BadalError): i64 {
+    var r: BadalJson;
+    var c: BadalCapeCin;
+    var v = _badal_json_struct(&r, _badal_json_open(&r, p, n, err), 4);
+    c.cape = _badal_json_f64(&r, _badal_json_field(&r, v, 0, "cape"));
+    c.cin = _badal_json_f64(&r, _badal_json_field(&r, v, 1, "cin"));
+    var has_lfc, lfc = _badal_json_option(&r, v, 2, "lfc_pressure_pa");
+    var has_el, el = _badal_json_option(&r, v, 3, "el_pressure_pa");
+    c.has_lfc = has_lfc;
+    c.lfc_pressure_pa = lfc;
+    c.has_el = has_el;
+    c.el_pressure_pa = el;
+    var e = _badal_json_close(&r);
+    if (e == BADAL_ERR_NONE) { memcpy(out, &c, sizeof(BadalCapeCin)); }
+    return e;
+}

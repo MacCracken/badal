@@ -1,0 +1,44 @@
+# run.cyr — runs the library on the arguments that scripts/oracle/truth.cpp drew, and writes its answers for it to
+# judge: it reads arguments.bin in the folder it runs in, and writes answers.bin there.
+#
+# The arguments are records of 34 words: a function's name in 48 bytes, then 28 words. The answers are records of 6: a
+# code, then up to five values. The same arguments are run on every target, and the answers' files must be equal byte
+# for byte.
+
+include "tests/functions.cyr"
+
+const ROW_WORDS = 34;
+const NAME_WORDS = 6;
+const ANSWER_WORDS = 6;
+
+fn main(): i64 {
+    alloc_init();
+    add_all();
+    var size = 0;
+    var given = file_read_whole("arguments.bin", &size);
+    if (given == 0 || size == 0) { println("run: no arguments.bin"); return 2; }
+    var rows = size / (8 * ROW_WORDS);
+    var out = alloc(8 * ANSWER_WORDS * rows);
+    if (out == 0) { println("run: out of memory"); return 2; }
+    memset(out, 0, 8 * ANSWER_WORDS * rows);
+    var r = 0;
+    var k = -1;
+    while (r < rows) {
+        var row = given + 8 * ROW_WORDS * r;
+        var to = out + 8 * ANSWER_WORDS * r;
+        if (k < 0 || streq(names[k], row) == 0) { k = find(row); }
+        if (k < 0) {
+            println("run: a function that is not in the table:");
+            println(row);
+            return 1;
+        }
+        store64(to, answer(k, row + 8 * NAME_WORDS, to + 8));
+        r = r + 1;
+    }
+    if (file_write_all("answers.bin", out, 8 * ANSWER_WORDS * rows) < 0) { println("run: cannot write"); return 1; }
+    println("run: done");
+    return 0;
+}
+
+var status = main();
+sys_exit_group(status);

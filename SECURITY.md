@@ -4,15 +4,18 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.1.x   | Yes       |
-| < 1.1   | No        |
+| 2.0.x   | Yes       |
+| 1.x (the Rust crate) | No |
 
 ## Scope
 
-Badal is a computation library with no network access, no file I/O, and no unsafe code.
-Relevant issues are panics, unbounded allocations or hangs reachable from public APIs or
-deserialized inputs (for example an `AtmosphericState` or soorat grid built from untrusted
-data), and silently wrong results.
+Badal is a computation library with no network access and no file I/O. With `-D BADAL_LOGGING`
+it reads one environment variable, `BADAL_LOG`. Relevant issues are reads or writes outside a
+block, crashes, unbounded allocations or hangs reachable from public functions or deserialized
+inputs (for example a `BadalAtmosphericState` or a soorat grid read from untrusted JSON), and
+silently wrong results: any past 1 ulp of the exact value.
+
+A caller vouches for the addresses and counts it passes, as in any Cyrius library.
 
 ## Reporting a Vulnerability
 
@@ -37,7 +40,7 @@ responsibly through **GitHub Security Advisories**:
 
 ## Scope
 
-This policy covers the `badal` crate and its published API. Vulnerabilities
+This policy covers badal's bundles and their public functions. Vulnerabilities
 in dependencies should be reported to the respective upstream projects (and
 flagged here if they affect badal users).
 

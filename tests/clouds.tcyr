@@ -1,0 +1,233 @@
+# clouds.tcyr — clouds, rain and stability: the crate's tests of cloud.rs, precipitation.rs and stability.rs.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# A temperature, a dew point (°C) and a pressure (Pa).
+var airs: f64[12] = {
+    25.0, 15.0, 100000.0,
+    30.0, 10.0, 100000.0,
+    10.0, 5.0, 85000.0,
+    35.0, 25.0, 101325.0,
+};
+
+# rust src/cloud.rs: exact_lcl_matches_metpy, exact_lcl_matches_bolton_temperature, exact_lcl_conserves_mixing_ratio
+# rust src/cloud.rs: exact_lcl_saturated_and_invalid
+fn condensation() {
+    test_group("the lifting condensation level");
+    var l: BadalLcl;
+    assert_eq(badal_lifting_condensation_level_exact(&l, 30.0, 20.0, 100000.0, 0), BADAL_ERR_NONE, "MetPy's example");
+    near(l.pressure_pa, 86480.6, 10.0, "... its pressure");
+    near(l.temperature_k - 273.15, 17.676, 0.01, "... and its temperature");
+    var k = 0;
+    while (k < 4) {
+        var t: f64 = airs[3 * k];
+        var td: f64 = airs[3 * k + 1];
+        badal_lifting_condensation_level_exact(&l, t, td, airs[3 * k + 2], 0);
+        var bolton: f64 = f64_ln((t + 273.15) / (td + 273.15));
+        bolton = 1.0 / (1.0 / (td + 217.15) + bolton / 800.0) + 56.0;
+        near(l.temperature_k, bolton, 0.05, "Bolton's eq. 15, to its 0.1 K");
+        near(l.height_m / badal_lifting_condensation_level(t, td), 1.0, 0.03, "Espy's rule, to 3 %");
+        k = k + 1;
+    }
+    badal_lifting_condensation_level_exact(&l, 28.0, 12.0, 98000.0, 0);
+    var w: f64 = badal_mixing_ratio(badal_saturation_vapor_pressure(12.0), 98000.0);
+    var there: f64 = badal_mixing_ratio(badal_saturation_vapor_pressure(l.temperature_k - 273.15), l.pressure_pa);
+    near(there / w, 1.0, 0.000000001, "the parcel is saturated there with its own vapour");
+    badal_lifting_condensation_level_exact(&l, 20.0, 20.0, 100000.0, 0);
+    assert(l.height_m == 0.0 && l.pressure_pa == 100000.0, "saturated air is there already");
+    assert_neq(badal_lifting_condensation_level_exact(&l, F64_NAN, 10.0, 100000.0, err), 0, "a NaN");
+    assert_neq(badal_lifting_condensation_level_exact(&l, 20.0, 10.0, 0.0, err), 0, "no pressure");
+    assert_neq(badal_lifting_condensation_level_exact(&l, -300.0, -310.0, 100000.0, err), 0, "below 0 K");
+    same(l.pressure_pa, 100000.0, "... leave the level as it was");
+}
+
+# rust src/cloud.rs: cloud_base_typical, cloud_base_saturated, cumulonimbus_precipitates, stratus_precipitates
+# rust src/cloud.rs: cirrus_no_precipitation, cloud_type_base_ranges, lcl_equals_cloud_base, negative_spread_zero_base
+# rust src/cloud.rs: cloud_type_display, cloud_type_serde_roundtrip
+fn clouds() {
+    test_group("clouds");
+    near(badal_cloud_base_altitude(25.0, 15.0), 1250.0, 10.0, "125 m a degree of spread");
+    near(badal_cloud_base_altitude(20.0, 20.0), 0.0, 0.01, "saturated air: at the ground");
+    same(badal_cloud_base_altitude(10.0, 15.0), 0.0, "... and past it");
+    same(badal_lifting_condensation_level(25.0, 15.0), badal_cloud_base_altitude(25.0, 15.0), "the level is the base");
+    assert_eq(badal_cloud_type_produces_precipitation(BADAL_CLOUD_CUMULONIMBUS), 1, "cumulonimbus rains");
+    assert_eq(badal_cloud_type_produces_precipitation(BADAL_CLOUD_STRATUS), 1, "stratus drizzles");
+    assert_eq(badal_cloud_type_produces_precipitation(BADAL_CLOUD_CIRRUS), 0, "cirrus does neither");
+    var low, high = badal_cloud_type_typical_base_range(BADAL_CLOUD_CIRRUS);
+    assert(low >= 6000.0 && high <= 12000.0, "cirrus is high");
+    assert_streq(badal_cloud_type_name(BADAL_CLOUD_CUMULONIMBUS), "Cumulonimbus", "a name");
+    assert_streq(badal_cloud_type_name(BADAL_CLOUD_CIRRUS), "Cirrus", "... and another");
+    var kind = 0;
+    var back = 0;
+    while (kind <= BADAL_CLOUD_CIRROCUMULUS) {
+        badal_cloud_type_to_json(kind, text);
+        assert_eq(badal_cloud_type_from_json(&back, text.ptr, text.len, err), BADAL_ERR_NONE, "a type is read back");
+        assert_eq(back, kind, "... the same");
+        text.len = 0;
+        kind = kind + 1;
+    }
+    badal_cloud_type_to_json(BADAL_CLOUD_STRATOCUMULUS, text);
+    reads("\"Stratocumulus\"", "as serde_json writes it");
+}
+
+# rust src/precipitation.rs: rain_rate_cumulonimbus_low_cape, rain_rate_cumulonimbus_high_cape
+# rust src/precipitation.rs: rain_rate_cumulonimbus_capped, rain_rate_nimbostratus, rain_rate_nimbostratus_capped
+# rust src/precipitation.rs: rain_rate_non_precipitating, rain_rate_stratus_drizzle, rain_rate_negative_cape_clamped
+# rust src/precipitation.rs: rain_rate_zero_cape
+fn rates() {
+    test_group("rain rates");
+    inside(badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, 200.0), 0.0, 5.0, "a little energy, light rain");
+    less(10.0, badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, 3000.0), "much energy, heavy rain");
+    same(badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, 1000000.0), 100.0, "... up to 100 mm/h");
+    same(badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, -500.0), 0.0, "none for negative energy");
+    same(badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, 0.0), 0.0, "none for none");
+    inside(badal_rain_rate(BADAL_CLOUD_NIMBOSTRATUS, 500.0), 1.0, 10.0, "nimbostratus rains moderately");
+    same(badal_rain_rate(BADAL_CLOUD_NIMBOSTRATUS, 100000.0), 10.0, "... up to 10 mm/h");
+    same(badal_rain_rate(BADAL_CLOUD_NIMBOSTRATUS, 0.0), 1.0, "... from 1");
+    same(badal_rain_rate(BADAL_CLOUD_CIRRUS, 1000.0), 0.0, "cirrus gives none");
+    same(badal_rain_rate(BADAL_CLOUD_CUMULUS, 1000.0), 0.0, "nor cumulus");
+    same(badal_rain_rate(BADAL_CLOUD_ALTOCUMULUS, 500.0), 0.0, "nor altocumulus");
+    same(badal_rain_rate(BADAL_CLOUD_STRATUS, 0.0), 0.3, "stratus drizzles 0.3 mm/h");
+}
+
+# rust src/precipitation.rs: precip_type_non_precipitating_cloud, precip_type_rain, precip_type_snow
+# rust src/precipitation.rs: precip_type_hail_cold, precip_type_hail_warm, precip_type_sleet
+# rust src/precipitation.rs: precip_type_freezing_rain, precip_type_drizzle, precip_type_display
+# rust src/precipitation.rs: precip_type_serde_roundtrip
+fn kinds() {
+    test_group("kinds of precipitation");
+    var cb = BADAL_CLOUD_CUMULONIMBUS;
+    var ns = BADAL_CLOUD_NIMBOSTRATUS;
+    assert_eq(badal_precipitation_type(BADAL_CLOUD_CIRRUS, 20.0, 15.0, 1000.0), BADAL_PRECIPITATION_NONE, "none");
+    assert_eq(badal_precipitation_type(cb, 20.0, 15.0, 1000.0), BADAL_PRECIPITATION_RAIN, "rain");
+    assert_eq(badal_precipitation_type(ns, -5.0, -3.0, 200.0), BADAL_PRECIPITATION_SNOW, "snow");
+    assert_eq(badal_precipitation_type(cb, -2.0, -1.0, 3000.0), BADAL_PRECIPITATION_HAIL, "hail in the cold");
+    assert_eq(badal_precipitation_type(cb, 30.0, 22.0, 3000.0), BADAL_PRECIPITATION_HAIL, "... and in the warmth");
+    assert_eq(badal_precipitation_type(ns, 1.0, 1.0, 200.0), BADAL_PRECIPITATION_SLEET, "sleet");
+    assert_eq(badal_precipitation_type(ns, -1.0, 2.0, 200.0), BADAL_PRECIPITATION_FREEZING_RAIN, "freezing rain");
+    assert_eq(badal_precipitation_type(BADAL_CLOUD_STRATUS, 15.0, 10.0, 0.0), BADAL_PRECIPITATION_DRIZZLE, "drizzle");
+    assert_streq(badal_precipitation_type_name(BADAL_PRECIPITATION_FREEZING_RAIN), "Freezing Rain", "a name");
+    assert_streq(badal_precipitation_type_name(BADAL_PRECIPITATION_SNOW), "Snow", "... and another");
+    var kind = 0;
+    var back = 0;
+    while (kind <= BADAL_PRECIPITATION_HAIL) {
+        badal_precipitation_type_to_json(kind, text);
+        assert_eq(badal_precipitation_type_from_json(&back, text.ptr, text.len, err), BADAL_ERR_NONE, "read back");
+        assert_eq(back, kind, "... the same");
+        text.len = 0;
+        kind = kind + 1;
+    }
+    badal_precipitation_type_to_json(BADAL_PRECIPITATION_FREEZING_RAIN, text);
+    reads("\"FreezingRain\"", "as serde_json writes it");
+}
+
+# A rate (mm/h), and the intensity it is.
+var strong: f64[24] = {
+    0.0, 0.0, -1.0, 0.0, 1.0, 1.0, 2.4, 1.0, 2.5, 2.0, 5.0, 2.0, 8.0, 2.0, 9.99, 2.0, 10.0, 3.0, 49.9, 3.0, 50.0, 4.0,
+    100.0, 4.0,
+};
+
+# rust src/precipitation.rs: intensity_none, intensity_light, intensity_moderate, intensity_wmo_moderate_heavy_boundary
+# rust src/precipitation.rs: intensity_heavy, intensity_violent, intensity_display, intensity_serde_roundtrip
+# rust src/precipitation.rs: accumulation_basic, accumulation_zero_rate, accumulation_zero_duration
+# rust src/precipitation.rs: accumulation_negative_inputs
+fn intensities() {
+    test_group("intensity and accumulation");
+    var k = 0;
+    var back = 0;
+    while (k < 12) {
+        assert_eq(badal_classify_intensity(strong[2 * k]), f64_to(strong[2 * k + 1]), "a rate's intensity");
+        k = k + 1;
+    }
+    assert_eq(badal_classify_intensity(F64_NAN), BADAL_INTENSITY_NONE, "a NaN is none");
+    assert_streq(badal_intensity_name(BADAL_INTENSITY_HEAVY), "Heavy", "a name");
+    assert_streq(badal_intensity_name(BADAL_INTENSITY_VIOLENT), "Violent", "... and another");
+    badal_intensity_to_json(BADAL_INTENSITY_MODERATE, text);
+    assert_eq(badal_intensity_from_json(&back, text.ptr, text.len, err), BADAL_ERR_NONE, "it is read back");
+    assert_eq(back, BADAL_INTENSITY_MODERATE, "... the same");
+    reads("\"Moderate\"", "as serde_json writes it");
+    same(badal_accumulation(10.0, 2.0), 20.0, "10 mm/h for 2 h");
+    same(badal_accumulation(0.0, 5.0), 0.0, "no rain");
+    same(badal_accumulation(10.0, 0.0), 0.0, "no time");
+    same(badal_accumulation(-5.0, 2.0), 0.0, "a negative rate");
+    same(badal_accumulation(5.0, -2.0), 0.0, "a negative time");
+}
+
+# rust src/precipitation.rs: snow_accumulation_cold, snow_accumulation_moderate, snow_accumulation_warm
+# rust src/precipitation.rs: snow_accumulation_zero_liquid, snow_liquid_ratio_boundaries, freezing_level_warm_surface
+# rust src/precipitation.rs: freezing_level_cold_surface
+fn snow() {
+    test_group("snow and the freezing level");
+    same(badal_snow_accumulation(10.0, -20.0), 15.0, "10 mm at -20 °C is 15 cm of snow");
+    same(badal_snow_accumulation(10.0, -10.0), 12.0, "... at -10 °C 12 cm");
+    same(badal_snow_accumulation(10.0, -2.0), 8.0, "... at -2 °C 8 cm");
+    same(badal_snow_accumulation(0.0, -10.0), 0.0, "nothing from nothing");
+    same(badal_snow_liquid_ratio(-20.0), 15.0, "the ratio at -20 °C");
+    same(badal_snow_liquid_ratio(-10.0), 12.0, "... at -10 °C");
+    same(badal_snow_liquid_ratio(-2.0), 8.0, "... at -2 °C");
+    near(badal_freezing_level(15.0), 2307.7, 1.0, "the freezing level over 15 °C");
+    same(badal_freezing_level(-5.0), 0.0, "at the ground in the cold");
+    same(badal_freezing_level(0.0), 0.0, "... and at 0 °C");
+}
+
+# rust src/stability.rs: unstable_atmosphere, stable_atmosphere, conditionally_unstable, neutral_band_is_symmetric
+# rust src/stability.rs: stability_class_serde_roundtrip, dry_adiabatic_lapse_value
+fn classes() {
+    test_group("stability by the lapse rate");
+    assert_eq(badal_classify_stability(0.012, 0), BADAL_STABILITY_UNSTABLE, "steeper than the dry adiabat");
+    assert_eq(badal_classify_stability(0.005, 0), BADAL_STABILITY_STABLE, "less steep");
+    assert_eq(badal_classify_stability(0.008, 1), BADAL_STABILITY_UNSTABLE, "saturated, and past the moist one");
+    assert_eq(badal_classify_stability(0.0098, 0), BADAL_STABILITY_NEUTRAL, "on the dry adiabat");
+    assert_eq(badal_classify_stability(0.00995, 0), BADAL_STABILITY_NEUTRAL, "... a little over");
+    assert_eq(badal_classify_stability(0.00965, 0), BADAL_STABILITY_NEUTRAL, "... a little under");
+    assert_eq(badal_classify_stability(0.0102, 0), BADAL_STABILITY_UNSTABLE, "... past the band");
+    assert_eq(badal_classify_stability(0.0094, 0), BADAL_STABILITY_STABLE, "... on the other side");
+    assert_eq(badal_classify_stability(0.0062, 1), BADAL_STABILITY_NEUTRAL, "the moist one's band");
+    assert_eq(badal_classify_stability(0.0058, 1), BADAL_STABILITY_NEUTRAL, "... on both sides");
+    near(BADAL_DRY_ADIABATIC_LAPSE, 0.0098, 0.0001, "9.8 K a km");
+    var back = 0;
+    badal_stability_class_to_json(BADAL_STABILITY_UNSTABLE, text);
+    assert_eq(badal_stability_class_from_json(&back, text.ptr, text.len, err), BADAL_ERR_NONE, "it is read back");
+    assert_eq(back, BADAL_STABILITY_UNSTABLE, "... the same");
+    reads("\"Unstable\"", "as serde_json writes it");
+}
+
+# rust src/stability.rs: cape_positive_buoyancy, cape_negative_depth_is_zero, cape_no_buoyancy, cape_zero_env_temp
+# rust src/stability.rs: cin_inhibition_present, cin_no_inhibition, lifted_index_stable, lifted_index_unstable
+# rust src/stability.rs: k_index_high_risk, total_totals_severe, total_totals_stable, brunt_vaisala_stable
+# rust src/stability.rs: brunt_vaisala_unstable
+fn indices() {
+    test_group("indices");
+    near(badal_cape_simple(302.0, 300.0, 1000.0), 65.4, 1.0, "2 K over 1 km");
+    same(badal_cape_simple(302.0, 300.0, -1000.0), 0.0, "no depth");
+    same(badal_cape_simple(298.0, 300.0, 1000.0), 0.0, "no buoyancy");
+    same(badal_cape_simple(300.0, 0.0, 1000.0), 0.0, "no surroundings");
+    same(badal_cape_simple(300.0, -10.0, 1000.0), 0.0, "... or below 0 K");
+    less(0.0, badal_cin_simple(297.0, 300.0, 500.0), "a cooler parcel is held down");
+    same(badal_cin_simple(302.0, 300.0, 500.0), 0.0, "a warmer one is not");
+    less(0.0, badal_lifted_index(-20.0, -25.0), "a stable lifted index");
+    less(badal_lifted_index(-25.0, -20.0), 0.0, "an unstable one");
+    less(30.0, badal_k_index(20.0, -10.0, 15.0, 10.0, 5.0), "a K index of a thundery day");
+    less(52.0, badal_total_totals(20.0, -10.0, 15.0), "total totals of a severe one");
+    less(badal_total_totals(10.0, -5.0, 5.0), 44.0, "... and of a quiet one");
+    less(0.0, badal_brunt_vaisala_squared(300.0, 0.003), "θ grows with height: it oscillates");
+    less(badal_brunt_vaisala_squared(300.0, -0.003), 0.0, "θ falls: it does not");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    condensation();
+    clouds();
+    rates();
+    kinds();
+    intensities();
+    snow();
+    classes();
+    indices();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

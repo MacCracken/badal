@@ -1,6 +1,7 @@
 # Mathematical Reference
 
-Formulas and coefficients used in Badal, with sources.
+Formulas and coefficients used in badal, with sources. Every result is within 1 ulp of the exact value of its formula here, with each constant
+exactly the decimal printed, unless an expression is given ([ADR 002](../adr/002-one-error-limit.md)).
 
 ## Atmosphere
 
@@ -12,8 +13,8 @@ temperature gradient L = dT/dh:
 | Base h (m) | T_b (K) | L (K/km) | P_b (Pa) |
 |-----------:|--------:|---------:|---------:|
 | 0          | 288.15  | −6.5     | 101 325  |
-| 11 000     | 216.65  | 0.0      | 22 632.06 |
-| 20 000     | 216.65  | +1.0     | 5 474.889 |
+| 11 000     | 216.65  | 0.0      | 22 632.040 |
+| 20 000     | 216.65  | +1.0     | 5 474.877 |
 | 32 000     | 228.65  | +2.8     | 868.0187 |
 | 47 000     | 270.65  | 0.0      | 110.9063 |
 | 51 000     | 270.65  | −2.8     | 66.93887 |
@@ -27,7 +28,8 @@ P(h) = P_b × exp(−g (h − h_b) / (R × T_b))   (L = 0)
 ρ(h) = P / (R × T)
 ```
 R = 287.05287 J/(kg·K) (ICAO), g = 9.80665 m/s². Layer-base pressures are
-integrated with these constants and match the US76 tables within 2×10⁻⁵.
+integrated with these constants and match the US76 tables within 2×10⁻⁵. Those
+tables print 22 632.06 and 5 474.889 Pa, from R*/M₀ = 8314.32/28.9644 = 287.05307.
 Below sea level the troposphere is extended; above 84.852 km the top layer is
 held isothermal.
 
@@ -71,7 +73,7 @@ Source: Bolton, D. (1980). "The Computation of Equivalent Potential Temperature.
 ### Dew Point (inverse Magnus-Tetens)
 ```
 γ = a × T / (b + T) + ln(RH / 100)
-T_d = b × γ / (a - γ)   [°C]
+T_d = b × γ / (a - γ) = b (x + a T) / (a b - x),   x = ln(RH/100) (T + b)   [°C]
 ```
 Uses same Bolton coefficients as saturation VP for consistency.
 
@@ -88,7 +90,8 @@ q = 0.622 × e / (P - 0.378 × e)   [kg/kg]
 ### Heat Index — NWS Algorithm
 Evaluated in °F (T) and % (RH), then converted to °C:
 
-1. T ≤ 40 °F → HI = T.
+1. T ≤ 40 °F → HI = T. This cut-off is in the script of the WPC's calculator, not on
+   its page of the equation; Steadman's formula is not meant for the cold.
 2. Steadman simple formula (already averaged with T):
    ```
    HI_s = 0.5 × (T + 61 + 1.2 (T − 68) + 0.094 RH)
@@ -108,15 +111,15 @@ Matches the NWS heat index chart within 1 °F (regression error ±1.3 °F).
 Source: NOAA/NWS WPC, "The Heat Index Equation"; Rothfusz, L.P. (1990), NWS
 Southern Region Technical Attachment SR 90-23.
 
-### Wet Bulb Temperature — Psychrometric (ASHRAE), hisab Newton-Raphson
+### Wet Bulb Temperature — Psychrometric (ASHRAE)
 Solve for t* (°C) at pressure P:
 ```
 W = ((2501 − 2.326 t*) W_s(t*) − 1.006 (t − t*)) / (2501 + 1.86 t − 4.186 t*)
 W_s(t*) = 0.621945 e_s(t*) / (P − e_s(t*)),   W = 0.621945 e / (P − e)
 ```
-Concave and decreasing in t*, so Newton from the dry bulb converges
-monotonically (4–5 iterations). Exact at 100 % RH; 30 °C / 50 % / 1013 hPa →
-22.0 °C.
+The root itself, by Newton's method inside a bracket. Exact at 100 % RH;
+30 °C / 50 % / 1013 hPa → 22.0 °C. Above 814.9 °C the balance can have more than
+one root, or none, so temperatures over 814 °C are refused.
 
 Source: ASHRAE Handbook — Fundamentals, ch. 1 (Psychrometrics).
 
@@ -157,7 +160,8 @@ QNH = P_ISA(PA(P_station) − h_field)
 An altimeter set to QNH reads the field elevation on the ground.
 
 Source: WMO-No. 8 Part II ch. 2; NWS altimeter-setting formula
-(n = 0.190284, T₀ = 288 K; within 0.03 hPa).
+(n = 0.190284, T₀ = 288 K), which first takes 0.3 hPa off the station's pressure
+and is so 0.27 to 0.30 hPa lower.
 
 ### Pressure Gradient Force
 ```
@@ -180,7 +184,7 @@ f = 2Ω × sin(φ)   [s⁻¹]
 Reference values: f(30°) = Ω = 7.292 × 10⁻⁵, f(45°) = 1.0313 × 10⁻⁴,
 f(90°) = 1.4584 × 10⁻⁴ s⁻¹.
 
-### Wind Vector (hisab DVec2)
+### Wind Vector (hisab HVec2d)
 ```
 (u, v) = (−V sin θ, −V cos θ)        θ = direction wind blows FROM
 V_g = (1/(ρ f)) k̂ × ∇P = (−∂P/∂y, ∂P/∂x) / (ρ f)       (geostrophic wind)
@@ -197,14 +201,17 @@ Reported in (0°, 360°]: north is 360°, 0° is reserved for calm (WMO).
 ```
 WC = 13.12 + 0.6215T - 11.37V^0.16 + 0.3965TV^0.16
 ```
-T in °C, V in km/h. Valid for T ≤ 10°C and V ≥ 4.8 km/h.
+T in °C, V in km/h. The Weather Service defines it "only for temperatures at or
+below 50°F and wind speeds above 3 mph": T ≤ 10 °C and V > 4.828032 km/h. Outside
+that the wind chill is T.
 
-Source: NWS/Environment Canada joint formula (2001).
+Source: NWS/Environment Canada joint formula (2001);
+[NWS, Cold Weather FAQs](https://www.weather.gov/safety/cold-faqs).
 
 ### Beaufort Scale
 Lower bounds (m/s, 10 m) of forces 1–12: 0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9,
-17.2, 20.8, 24.5, 28.5, 32.7 (calm is 0–0.2 m/s). These are
-0.836 (B + ½)^1.5 rounded to 0.1 m/s.
+17.2, 20.8, 24.5, 28.5, 32.7 (calm is 0–0.2 m/s), as the table prints them.
+They are 0.836 (B − ½)^1.5 rounded up to 0.1 m/s.
 
 Source: WMO-No. 8 (CIMO Guide), Table 5.1.
 
@@ -230,24 +237,25 @@ Stability classification: Neutral within ±0.3 °C/km of the reference rate
 L_v = 2.501×10⁶ J/kg, R_v = 461.5 J/(kg·K), c_p = 1005 J/(kg·K), r_s from the
 Bolton e_s. 0 °C / 1000 hPa → 6.47 K/km.
 
-### Pseudo-Adiabat — hisab RK4
+### Pseudo-Adiabat
 ```
 dT/d(ln P) = (R_d T + L_v r_s) / (c_p + L_v² r_s / (R_v T²))   (= Γ_m R_d T / g)
 ```
-Fourth-order Runge-Kutta in ln P, step 0.02 (converged to 1e-8 K). Same
-formulation as MetPy `moist_lapse`: 293 K at 1000 hPa → 264.42 K at 500 hPa.
+Solved by its Taylor series of degree 40 in ln P, multiplied out so that it has no
+pole where P = e_s; the last term sets the step. A path that comes to its own
+saturation vapour pressure is refused. 293 K at 1000 hPa → 264.42 K at 500 hPa.
 A surface parcel follows the dry adiabat to the exact LCL, then this curve
-(`parcel_temperature`); the surface-based lifted index uses it at 500 hPa.
+(`badal_parcel_temperature`); the surface-based lifted index uses it at 500 hPa.
 
-### Sounding CAPE / CIN — hisab RK4, bisection, Gauss-Legendre
+### Sounding CAPE / CIN
 ```
 CAPE = R_d ∫_{ln P_EL}^{ln P_LFC} max(T_p − T_e, 0) d ln P
 CIN  = −R_d ∫_{ln P_LFC}^{ln P_sfc} min(T_p − T_e, 0) d ln P
 ```
-T_e is linear in ln P between levels; the parcel profile above the LCL is one
-`rk4_trajectory` (step 0.005 in ln P). The LFC (first upward crossing at or
-above the LCL) and EL (last downward crossing) are refined by bisection; the
-areas are integrated by composite 5-point Gauss-Legendre between crossings.
+T_e is linear in ln P between levels; the parcel follows the pseudo-adiabat's
+series above the LCL. The LFC (first upward crossing at or above the LCL) and EL
+(last downward crossing) are roots of those series, and the areas between
+crossings are the series' integrals, term by term.
 No virtual-temperature correction.
 
 ### CAPE (simplified single-layer)
@@ -269,13 +277,15 @@ KI > 30 → high thunderstorm risk.
 
 ## Cloud
 
-### Exact Lifting Condensation Level — hisab bisection
+### Exact Lifting Condensation Level
 The parcel conserves θ and its mixing ratio w = ε e₀/(P₀ − e₀) while lifted:
 ```
 T(P) = T₀ (P/P₀)^(R/c_p),   e(P) = w P / (ε + w),   T_d(P) = b x / (a − x), x = ln(e/611.2)
 solve T(P) = T_d(P) for P_LCL;   z_LCL = (T₀ − T_LCL) c_p / g
 ```
-Agrees with Bolton (1980) T_L = 1/(1/(T_d − 56) + ln(T/T_d)/800) + 56 within
+Solved in logarithms for the drop T₀ − T_LCL, whose terms do not cancel near
+saturation; above 1000 K for T_LCL itself. A dew point at or below −243.5 °C, where
+e_s is 0, has none. Agrees with Bolton (1980) T_L = 1/(1/(T_d − 56) + ln(T/T_d)/800) + 56 within
 0.03 K and with MetPy `lcl` (1000 hPa, 30/20 °C → 864.8 hPa, 17.68 °C).
 
 ### Cloud Base / LCL Approximation
@@ -356,13 +366,13 @@ d_r = 1 + 0.033 cos(2πJ/365),  δ = 0.409 sin(2πJ/365 − 1.39),  ω_s = arcco
 ```
 G_sc = 0.0820 MJ m⁻² min⁻¹. Example 8 (20°S, J = 246): 32.2 MJ m⁻² day⁻¹.
 
-### Daily Clear-Sky Insolation — hisab Gauss-Legendre
+### Daily Clear-Sky Insolation
 ```
 Q = ∫_{−ω_s}^{ω_s} G_sc d_r τ^{m(z)} cos z (1440 / 2π) dω
 m(z) = 1 / (cos z + 0.50572 (96.07995° − z)^−1.6364)     (Kasten & Young 1989)
 ```
-No closed form for τ < 1; 24 panels of 5-point Gauss-Legendre over [0, ω_s],
-doubled. τ = 1 reproduces R_a to 1e-12.
+No closed form for τ < 1; [0, ω_s] is halved until a 20-point Gauss-Legendre rule
+and that of its halves agree to 2⁻⁶⁴, and doubled. τ = 1 is R_a itself.
 
 ### Clear-Sky Solar Irradiance
 ```
@@ -382,7 +392,8 @@ Source: Kasten, F. & Czeplak, G. (1980). "Solar and terrestrial radiation depend
 ```
 F = ε × σ × T⁴   [W/m²]
 ```
-σ = 5.670374419 × 10⁻⁸ W/(m²·K⁴), ε = emissivity.
+σ = 2π⁵k⁴/(15h³c²) = 5.67037441918442945… × 10⁻⁸ W/(m²·K⁴), exact in the SI of
+2019, ε = emissivity.
 
 ### Net Radiation
 ```
@@ -428,7 +439,7 @@ Katabatic: cold air drainage downslope (night). Anabatic: warm air rising upslop
 ```
 phase = -cos(2π × (hour - 3) / 24)
 ```
-Positive = upvalley (day), negative = downvalley (night). Peak upvalley ~14:00, downvalley ~03:00.
+Positive = upvalley (day), negative = downvalley (night). Peak upvalley at 15:00, downvalley at 03:00.
 
 ### Urban Heat Island (heuristic, Oke's population exponent)
 ```
@@ -449,14 +460,14 @@ Source: Oke, T.R. (1973). "City size and the urban heat island." *Atmospheric En
 ```
 SVF = sky view factor [0, 1]. Lower SVF (narrower canyon) amplifies UHI up to 2×.
 
-## Procedural Render Fields (`soorat-compat`) — hisab fBm
+## Procedural Render Fields
 
 ```
 cloud cover = clamp(c̄ + 2 min(c̄, 1 − c̄) fBm(x/L, y/L), 0, 1)
 (u, v) += intensity × |V| × (fBm_u(x/L, y/L), fBm_v(x/L, y/L))
 ```
-fBm = hisab `fbm_2d(perlin_2d)`, 4 octaves, lacunarity 2, gain 0.5; seeds pick
-coordinate offsets from hisab's PCG32.
+fBm = that of hisab's `fbm_2d(perlin_2d)`, 4 octaves, lacunarity 2, gain 0.5, on its
+`noise_perm`; seeds pick coordinate offsets from PCG32.
 
 ## Severe Weather
 
@@ -484,7 +495,7 @@ Thompson et al. (2003, 2012).
 ```
 DCP = (DCAPE / 980) × (MUCAPE / 2000) × (shear₀₋₆ₖₘ / 20 kt) × (mean wind₀₋₆ₖₘ / 16 kt)
 ```
-20 kt = 10.29 m/s, 16 kt = 8.23 m/s. `derecho_composite` takes the DCAPE term
+1 kt = 1852/3600 m/s: 20 kt = 10.29 m/s, 16 kt = 8.23 m/s. `badal_derecho_composite` takes the DCAPE term
 as 1. DCP > 2 favors derecho development.
 
 Source: SPC mesoanalysis help, "Derecho Composite Parameter" (Evans & Doswell 2001 dataset).
@@ -514,7 +525,8 @@ f_rN = (p_a/p_r) (T/T₀)^(−½) (9 + 280 h exp{−4.170 [(T/T₀)^(−⅓) −
 h = h_r (p_sat/p_r) / (p_a/p_r),  p_sat/p_r = 10^C,  C = −6.8346 (273.16/T)^1.261 + 4.6151
 ```
 T₀ = 293.15 K, p_r = 101.325 kPa; badal evaluates at p_a = p_r. Matches
-ISO 9613-2 Table 2 to its rounding (20 °C / 70 %: 4.98 dB/km at 1 kHz).
+ISO 9613-2 Table 2 to its rounding (20 °C / 70 %: 4.98 dB/km at 1 kHz). The
+standard gives ±10 % for a molar concentration of water vapour of 0.05 to 5 %.
 
 Source: ISO 9613-1:1993, *Acoustics — Attenuation of sound during propagation
 outdoors — Part 1: Calculation of the absorption of sound by the atmosphere*.
@@ -560,6 +572,7 @@ u' =  u cos(fΔt) + v sin(fΔt)
 v' = −u sin(fΔt) + v cos(fΔt)
 ```
 Speed is conserved at any Δt (forward Euler grows it by √(1 + (fΔt)²) per step).
+An angle fΔt of 2⁴⁰ rad or more is refused.
 
 ### Pressure Gradient Forcing
 ```

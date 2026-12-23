@@ -129,7 +129,10 @@ inline void judge(const Function &f, const uint64_t *row, const uint64_t *got, T
     auto outside = [](double x) { return std::isfinite(x) && x != 0 && (std::fabs(x) < SMALLEST || std::fabs(x) > LARGEST); };
     for (double x : in) if (outside(x)) { t.unjudged++; return; }
     BEYOND = false;
+    mpfr_clear_flags();
     Answer want = f.truth(in);
+    // A step too large even for MPFR leaves no truth to judge by. One too small is 0, as it is for an f64, and is judged.
+    if (mpfr_overflow_p()) { t.unjudged++; return; }
     if (steps_too && BEYOND) { t.unjudged++; return; }
     if (steps_too) for (const Value &v : want.values) if (v.kind == F32 && !std::isfinite(mpfr_get_flt(v.x.v, MPFR_RNDN))) { t.unjudged++; return; }
     if (want.code == -999) { t.unjudged++; return; }
@@ -181,8 +184,9 @@ inline std::string golden_line(const Function &f, const uint64_t *row) {
     double in[ARG_WORDS];
     std::memcpy(in, row + NAME_WORDS, sizeof in);
     for (double x : in) if (std::isfinite(x) && x != 0 && (std::fabs(x) < SMALLEST || std::fabs(x) > LARGEST)) return "";
+    mpfr_clear_flags();
     Answer want = f.truth(in);
-    if (want.code == -999) return "";
+    if (want.code == -999 || mpfr_overflow_p()) return "";
     char t[80];
     std::string s = f.name + "\t";
     int n = f.args.empty() ? ARG_WORDS : (int)f.args.size();

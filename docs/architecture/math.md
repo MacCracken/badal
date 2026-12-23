@@ -242,7 +242,7 @@ Bolton e_s. 0 °C / 1000 hPa → 6.47 K/km.
 dT/d(ln P) = (R_d T + L_v r_s) / (c_p + L_v² r_s / (R_v T²))   (= Γ_m R_d T / g)
 ```
 Solved by its Taylor series of degree 40 in ln P, multiplied out so that it has no
-pole where P = e_s; the last term sets the step. A path that comes to its own
+pole where P = e_s; the last term sets the step, which is then held to the equation. A path that comes to its own
 saturation vapour pressure is refused. 293 K at 1000 hPa → 264.42 K at 500 hPa.
 A surface parcel follows the dry adiabat to the exact LCL, then this curve
 (`badal_parcel_temperature`); the surface-based lifted index uses it at 500 hPa.

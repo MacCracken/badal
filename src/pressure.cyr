@@ -3,8 +3,11 @@
 # Below this a density or a Coriolis parameter is taken as none: 2^-52, 1.x's f64::EPSILON.
 const _BADAL_EPSILON = 0.0000000000000002220446049250313;
 
-# r = P e^(sign g h/(R T)).
+# r = P e^(g h/(R T)). No pressure is none at any height, also where the exponential overflows.
 fn _badal_hypsometric_td(r: *BadalTd, pressure_pa: f64, altitude_m: f64, temperature: *BadalTd): i64 {
+    if (pressure_pa == 0.0 && f64_is_finite(altitude_m) == 1 && temperature.h == temperature.h) {
+        return _badal_td_set(r, pressure_pa);
+    }
     _badal_td_mul_d(r, &_BADAL_TD_G_OVER_R, altitude_m);
     _badal_td_div(r, r, temperature);
     _badal_td_exp(r, r);

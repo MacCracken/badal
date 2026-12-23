@@ -8,7 +8,7 @@
 include "tests/functions.cyr"
 include "lib/assert.cyr"
 
-const DIGEST = 854050881037989488;
+const DIGEST = -3871144714478710263;
 const ROWS = 200;                                         # for each function
 
 var state = 0x2545F4914F6CDD1D;

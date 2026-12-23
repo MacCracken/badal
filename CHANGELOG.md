@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-To be released as 2.0.0: badal in Cyrius, with every feature of the Rust crate 1.1.1. Every number is within 1 ulp of the exact value of its
+## [2.0.0] - 2026-12-23
+
+badal in Cyrius, with every feature of the Rust crate 1.1.1. Every number is within 1 ulp of the exact value of its
 formula and has the same bits on every target.
 
 ### Breaking
@@ -42,6 +44,7 @@ formula and has the same bits on every target.
 - **stability**: `badal_classify_stability` compares the exact difference with 0.3 °C/km: 6.3 °C/km in saturated air is unstable (was neutral).
 - **moisture**: the psychrometric wet bulb is found in hot air at low pressure, where Newton's iteration did not settle; above 814 °C, where
   there may be several or none, it is refused.
+- **pressure**: no pressure at one height is none at any other, also where the exponential overflows (was NaN: 0 × ∞).
 - **atmosphere**: an infinite altitude gives the top layer's 186.946 K (was NaN).
 - **math.md**: the ISA's base pressures are those of the R it states; the Weather Service's altimeter formula is 0.27 to 0.30 hPa lower, not
   within 0.03; the bounds of the Beaufort scale; the range of ISO 9613-1's ±10 %; the valley wind peaks at 15:00.
@@ -50,8 +53,8 @@ formula and has the same bits on every target.
 - `hisab_error_converts` and the conversion it tested, which were Rust's `From`.
 
 ### Performance
-- Slower, as accepted: `atmosphere/standard_pressure` 14 ns → 7.25 µs, `moisture/wet_bulb_psychrometric` 191 ns → 72.1 µs,
-  `stability/moist_adiabat_1000_500` 4.62 µs → 6.98 ms. All 54 in [benchmarks-rust-v-cyrius.md](docs/benchmarks-rust-v-cyrius.md).
+- Slower, as accepted: `atmosphere/standard_pressure` 14 ns → 7.08 µs, `moisture/wet_bulb_psychrometric` 191 ns → 72.7 µs,
+  `stability/moist_adiabat_1000_500` 4.62 µs → 6.48 ms. All 54 in [benchmarks-rust-v-cyrius.md](docs/benchmarks-rust-v-cyrius.md).
 
 ## [1.1.1] - 2026-12-14
 

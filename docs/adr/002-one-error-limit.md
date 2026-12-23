@@ -33,7 +33,7 @@ The limit is about arithmetic. It says nothing of how well a model describes the
 to 1 ulp and is as simplified as it was.
 
 **Where it holds.** Every input for which the exact result and each quantity on the way to it lie between 1e-270 and 1e270 in
-magnitude, or are 0. Past that a result is the IEEE one of the same formula: an infinity or a zero where that is what is left, never a
+magnitude, or are 0. Past that a result is the IEEE one of the same formula: an infinity, a zero or a NaN where that is what is left, never a
 silent wrong number of ordinary size.
 
 Two functions refuse arguments of a size at which their question has no single answer, or none that an f64 can ask for:

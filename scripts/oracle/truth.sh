@@ -2,6 +2,7 @@
 # truth.sh — the two gates of ADR 002: every function within 1 ulp of the exact result, and the same bits on every target.
 #
 #   bash scripts/oracle/truth.sh [--rows N] [--seed N] [--only text] [--targets elf,aarch64,pe] [--wide 60]
+#   CASES=file bash scripts/oracle/truth.sh …              # rows of your own, in the form of scripts/oracle/cases.txt
 #   (--wide N draws half of the arguments from 1e-N to 1eN, of N up to the 270 that the limit holds for)
 #
 #   bash scripts/oracle/truth.sh --golden write|check       # tests/golden/truth.tsv, the exact answers that tests/truth.tcyr replays
@@ -12,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROWS=2000 SEED=1 ONLY="" TARGETS=elf GOLDEN="" WIDE=()
 BITS=()
-CASES=scripts/oracle/cases.txt
+CASES=${CASES:-scripts/oracle/cases.txt}
 while [ $# -gt 0 ]; do
     case $1 in
         --rows) ROWS=$2 ;;
@@ -21,7 +22,7 @@ while [ $# -gt 0 ]; do
         --targets) TARGETS=$2 ;;
         --golden) GOLDEN=$2 ;;
         --wide) WIDE=(--wide "$2") BITS=(--bits 4000) ;;
-        *) sed -n 2,11p "$0"; exit 2 ;;
+        *) sed -n 2,12p "$0"; exit 2 ;;
     esac
     shift 2
 done

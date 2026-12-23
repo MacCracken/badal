@@ -52,7 +52,7 @@ A decision compares the exact value with its limit. The render grids round once 
 - **Atmosphere** — piecewise-linear temperature per layer; hydrostatic pressure from the layers' base pressures, kept as triple-doubles.
   Pressure and density altitude invert the layer formulas in closed form (density is monotone in altitude in every layer).
 - **Condensation level and wet bulb** — Newton's method in a bracket, to the last bits of a triple-double.
-- **Pseudo-adiabat** — a Taylor series of degree 40 in ln P, its step set by its last term. A sounding's CAPE and CIN are the integrals of
+- **Pseudo-adiabat** — a Taylor series of degree 40 in ln P, its step set by its last term and held to the equation. A sounding's CAPE and CIN are the integrals of
   those series between their crossings with the environment.
 - **Daily insolation** — FAO-56 R_a in closed form; under a clear sky a 20-point Gauss-Legendre rule, halved until it settles.
 - **Coupling, vertical slice** — the pravash density field carries the potential-temperature anomaly θ′; Boussinesq buoyancy g·θ′/θ_ref along

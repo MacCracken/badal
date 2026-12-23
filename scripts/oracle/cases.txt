@@ -3,7 +3,11 @@
 # document from them.
 #
 # A line is a function, its arguments, and after a # the conflict's part (A another answer, B a constant, C a tolerance or a
-# step, D lost digits, E rounding), its cause, and a description where the arguments are too many to print.
+# step, D lost digits, E rounding), its cause, and a description where the arguments are too many to print. A part of - is
+# no conflict: a row that the port once had wrong, kept so that it stays right.
+
+badal_latent_heat_flux 273.14999999999998 88970.385679385101 100 273.14999999999998 4.5 0.065002993151406979 # - | surface and saturated air are at one temperature: exactly nothing evaporates
+badal_latent_heat_flux 2.9971160339289643e+45 90223.397915079782 100 9.7779523212331412e+57 1.5270123639764626e-05 2.1974117088704789e+28 # - | two vapour pressures alike in 42 digits
 
 badal_wind_chill -10 4.8 # A | the National Weather Service, whose formula it is, defines it for winds above 3 mph, which is 4.828032 km/h; 1.1.1 starts at 4.8
 badal_lifting_condensation_level_exact 20 -243.5 100000 # A | the dew point is at the pole of the vapour formula: no vapour, so no condensation level
@@ -13,6 +17,8 @@ badal_moist_adiabat_temperature 303.15 4000 3000 # A | the pressure is below the
 badal_moist_adiabat_temperature 29.999999999999996 7.6470578277517044e-253 79999.999999999956 # A | the same, met on the way: the air comes to its own saturation vapour pressure at 36.78 K
 badal_moist_adiabatic_lapse_rate 283.15 1000 # A | the same guard: the exact answer is the limit for air that is all vapour
 badal_moist_adiabatic_lapse_rate 303.15 4000 # A | the same
+badal_barometric_pressure -1000 0 0.01 # A | there is no pressure to begin with; 1.1.1 works out 0 × inf
+badal_sea_level_correction 0 1000 -3.22 # A | the same, through a column whose mean is 0.03 K
 badal_wet_bulb_temperature_psychrometric 30 97 6800 # A | 1.1.1's Newton iteration ends without settling
 badal_wet_bulb_temperature_psychrometric 815 50 1e9 # A | above 814.9 °C ASHRAE's balance can have more than one root, or none; 2.0.0 refuses over 814 °C
 badal_apply_coriolis 0.785 1e18 10 2 # A | the time is 32 thousand million years: its last place is 128 s, a hundredth of a radian; 2.0.0 refuses angles of 2^40 rad or more
@@ -30,6 +36,7 @@ badal_lifting_condensation_level_exact 30 20 100000 # C | 1.1.1 stops looking wi
 badal_lifting_condensation_level_exact 20 19.99 100000 # C | the same, on air close to saturation
 badal_lifting_condensation_level_exact 20 19.999999999 100000 # C | the same, on air closer still
 badal_moist_adiabat_temperature 293.15 100000 50000 # C | 1.1.1 goes in Runge-Kutta steps of 0.02 in ln P
+badal_moist_adiabat_temperature 45.96784405592458 99999.999999999971 6.7847101777812639e+32 # C | the same, on air that starts with almost no vapour
 badal_moist_adiabat_temperature 303.15 50000 4000 # C | the same, over more steps
 badal_parcel_temperature 30 20 100000 50000 # C | both of these
 badal_lifted_index_from_surface 16.6 7.3 98000 -22.2 # C | both of these, in a difference of two temperatures

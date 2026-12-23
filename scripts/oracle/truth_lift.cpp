@@ -35,8 +35,10 @@ static long parcel(const double *a, double target, R &t) {
     Lcl l = lcl(t0, R(a[1]), p0);
     if (l.code) return l.code;
     if (p1 >= l.p) { t = t0 * pow(p1 / p0, K().r / K().cp); return 0; }
+    R change = ln(p1 / l.p);
+    Precision less(200);                                  // for the long way alone: a condensation level can cancel more than that
     Point end;
-    if (!moist(l.t, l.p, ln(p1 / l.p), end)) return 2;
+    if (!moist(l.t, l.p, change, end)) return 2;
     t = end.t;
     return 0;
 }
@@ -91,10 +93,10 @@ static Answer sounding(const double *a) {
     for (int i = 0; i < n; i++) if (!(p[i] > 0) || !std::isfinite(p[i]) || (i && p[i] >= p[i - 1])) return Answer::fail(2);
     for (int i = 0; i < n; i++) if (!(t[i] > 0) || !std::isfinite(t[i])) return Answer::fail(1);
     if (!std::isfinite(a[1])) return Answer::fail(1);
-    Precision less(200);
     Parcel q{R(p[0]), R(t[0])};
     Lcl l = lcl(q.t0, R(a[1]) - K().kelvin, q.p0);
     if (l.code) return Answer::fail(l.code);
+    Precision less(200);
     R level = ln(q.p0 / l.p), here(0), now = q.t0;
     // Stretches of one sign, from the ground up.
     struct Stretch { R v0, v1, area; int sign; };
@@ -174,7 +176,7 @@ static void draw_sounding(std::mt19937_64 &g, double *a) {
 }
 
 void register_lift() {
-    add_drawn("badal_sounding_cape_cin", draw_sounding, sounding, 20);
+    add_drawn("badal_sounding_cape_cin", draw_sounding, sounding, 10);
     Arg celsius{'u', -40, 45, {0, 20, 30, 25, -273.15, NaN, 1e-3}};
     Arg dew{'u', -60, 32, {0, 20, 30, 10, -243.5, -250, INF}};
     Arg surface{'u', 60000, 106000, {101325, 100000, 0, -1, 500}};
@@ -209,19 +211,17 @@ void register_lift() {
         Precision less(200);
         Point end{R(a[0]), R(0)};
         return moist(R(a[0]), R(a[1]), ln(R(a[2]) / R(a[1])), end) ? one(end.t) : Answer::fail(2);
-    }, 20);
+    }, 5);
     add("badal_parcel_temperature", {celsius, dew, surface, target}, [](const double *a) {
-        Precision less(200);
         R t;
         long code = parcel(a, a[3], t);
         return code ? Answer::fail(code) : one(t);
-    }, 20);
+    }, 5);
     add("badal_lifted_index_from_surface", {celsius, dew, surface, {'u', -45, 5, {-10, -15, 0}}}, [](const double *a) {
-        Precision less(200);
         R t;
         long code = parcel(a, 50000, t);
         return code ? Answer::fail(code) : one(R(a[3]) + K().kelvin - t);
-    }, 20);
+    }, 5);
     add("badal_classify_stability", {{'u', 0.004, 0.012, {0.0098, 0.006, 0.0101, 0.0095, 0.0063, 0.0057, NaN, INF}}, {'i', 0, 1, {}}}, [](const double *a) {
         R off = R(a[0]) - R(a[1] != 0 ? "0.006" : "0.0098");
         return Answer().n(abs(off) < R("0.0003") ? 1 : off > R(0) ? 2 : 0);

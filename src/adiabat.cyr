@@ -8,7 +8,9 @@
 # and the second form has no pole. It is solved by its Taylor series. All the series of the right-hand side follow from
 # that of T, term by term, by the rules for a product, a quotient and an exponential (Moore, 1966), so the coefficients
 # are exact but for the arithmetic, and the step is what makes the last of them a 2^-120 part of T. What is left out is
-# then below 2^-115 of the temperature however long the way.
+# then below 2^-115 of the temperature however long the way, unless the terms have yet to start growing: air at 50 K has
+# so little vapour that no term shows it, and has it by the end of the step. So a step is also held to the equation: at
+# its end, and an eighth before, the polynomial's slope is to be that of the temperature it gives.
 #
 # UPSTREAM(L2): hisab's num_rk4_steps and ode_dopri45 work in f64s, a dozen digits from what ADR 002 asks.
 #
@@ -125,6 +127,55 @@ fn _badal_moist_series(c, t: *BadalTd, y: *BadalTd): i64 {
     return 1;
 }
 
+# What a step's slope may be off by, as a share of the temperature: 2^-112.
+const _BADAL_SERIES_STRAY = 0.000000000000000000000000000000000192592994438723585305597794258492732;
+
+# 1 when the series c is no longer the solution at s, where y is ln(e_s(0 °C)/P) at its start: when its slope there is
+# not the equation's.
+#must_use
+fn _badal_strays(c, y: *BadalTd, s: *BadalTd): i64 {
+    var t: BadalTd;
+    var slope: BadalTd;
+    var share: BadalTd;
+    var held: BadalTd;                                   # T² (1 - q), as in the series
+    var top: BadalTd;
+    var w: BadalTd;
+    _badal_poly_slope(&t, &slope, c, _BADAL_DEGREE, s);
+    if ((t.h > 0.0) == 0) { return 1; }
+    _badal_td_sub(&w, y, s);
+    if (_badal_vapour_share(&share, &t, &w) == 0) {
+        _badal_td_mul(&top, &t, &_BADAL_TD_KAPPA);
+    } else {
+        _badal_td_exp(&share, &share);
+        _badal_td_mul(&w, &t, &t);
+        _badal_td_mul(&top, &w, &share);
+        _badal_td_sub(&held, &w, &top);
+        _badal_td_mul(&top, &top, &_BADAL_TD_PSEUDO_TOP);
+        _badal_td_mul(&w, &held, &t);
+        _badal_td_mul(&w, &w, &_BADAL_TD_KAPPA);
+        _badal_td_add(&top, &top, &w);
+        _badal_td_mul(&w, &share, &_BADAL_TD_PSEUDO_BOTTOM);
+        _badal_td_add(&w, &w, &held);
+        _badal_td_div(&top, &top, &w);
+    }
+    _badal_td_sub(&w, &slope, &top);
+    return (f64_abs(w.h) <= _BADAL_SERIES_STRAY * t.h) == 0;
+}
+
+# Halves the step s of the series c, which starts where ln(e_s(0 °C)/P) is y, until it holds to the equation. Returns 1
+# when it had to.
+fn _badal_hold(c, y: *BadalTd, s: *BadalTd): i64 {
+    var near: BadalTd;
+    var k = 0;
+    while (k < 60) {
+        _badal_td_mul_d(&near, s, 0.875);
+        if (_badal_strays(c, y, s) == 0 && _badal_strays(c, y, &near) == 0) { return k > 0; }
+        _badal_td_mul_d(s, s, 0.5);
+        k = k + 1;
+    }
+    return 1;
+}
+
 # How far (in ln P, either way) a series is good to 2^-120 of its first term, by its last two.
 #must_use
 fn _badal_series_reach(c): f64 {
@@ -236,6 +287,7 @@ fn _badal_moist_adiabat_td(r: *BadalTd, t: *BadalTd, y: *BadalTd, change: *Badal
             if (left.h < 0.0) { reach = -reach; }
             _badal_td_set(&step, reach);
         }
+        if (_badal_hold(&c, &here, &step) == 1) { last = 0; }
         _badal_poly(&next, &c, _BADAL_DEGREE, &step);
         if (_badal_boils(&c, &here, &step, &next) == 1) { return 0; }
         _badal_td_copy(&now, &next);

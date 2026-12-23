@@ -17,6 +17,9 @@ struct Constants {
 };
 inline const Constants &K() { thread_local std::map<mpfr_prec_t, Constants> all; return all[BITS]; }      // each to the precision in use
 
+// p e^x. Nothing grows to nothing, however large e^x is: MPFR's own exponents end at 10^(10^18).
+inline R grown(const R &p, const R &x) { return mpfr_zero_p(p.v) && x.finite() ? p : p * exp(x); }
+
 // The standard atmosphere, layer by layer from its bases and gradients (ISO 2533, US76 table 4).
 struct Layer { R h, t, l, p, rho; };
 inline const std::vector<Layer> &layers() {

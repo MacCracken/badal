@@ -87,26 +87,31 @@ def value(kind, word):
 
 
 def cases():
-    """The lines of cases.txt: the function, its arguments, the part, the cause and the description."""
-    found = []
+    """The conflicts of cases.txt: the function, its arguments, the part, the cause and the description. Their lines alone go to
+    build/, for the truth and the crate to answer: a part of - is no conflict."""
+    found, lines = [], []
     for line in CASES.read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         call, note = line.split("#", 1)
+        if note.split("|")[0].strip() == "-":
+            continue
+        lines.append(line + "\n")
         words = call.split()
         note = [n.strip() for n in note.split("|")] + ["", ""]
         found.append((words[0][6:], [float(w) for w in words[1:]], note[0], note[1], note[2]))
+    (OUT / "cases.txt").write_text("".join(lines))
     return found
 
 
 def tables():
     OUT.mkdir(parents=True, exist_ok=True)
     run("cargo", "build", "--release", "--offline", "--target-dir", ROOT / "build/crate", cwd=ROOT / "scripts/oracle/crate")
-    run(TRUTH, "gen", 1, 0, OUT / "arguments.bin", "--cases", CASES)
+    listed = cases()
+    run(TRUTH, "gen", 1, 0, OUT / "arguments.bin", "--cases", OUT / "cases.txt")
     run(ROOT / "build/crate/release/badal-crate-run", cwd=OUT)
     run(TRUTH, "check", OUT / "asked.bin", OUT / "answers.bin", "--wrong", OUT / "wrong.tsv")
     run(TRUTH, "golden", OUT / "asked.bin", OUT / "golden.tsv")
-    listed = cases()
     answers = [struct.unpack("<6Q", row) for row in struct.iter_unpack("48s", (OUT / "answers.bin").read_bytes()) for row in row]
     golden = (OUT / "golden.tsv").read_text().splitlines()
     if not len(listed) == len(answers) == len(golden):

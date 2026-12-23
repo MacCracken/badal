@@ -8,4 +8,5 @@ cd "$(dirname "$0")/.."
 grep -q "^## \[$1\]" CHANGELOG.md || { echo "version-bump: CHANGELOG.md has no section [$1]"; exit 1; }
 echo "$1" > VERSION
 cyrius distlib --all > /dev/null 2>&1 || true            # it exits 1: a bridge does not compile without the core
-cyrius distlib --check | grep -E 'current|STALE|checked'
+mkdir -p build
+cyrius distlib --check 2> build/version-bump.log | grep -E 'current|STALE|checked'     # the log: what the bridges take from the core

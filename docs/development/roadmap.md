@@ -63,13 +63,13 @@
       Gauss-Legendre); FAO-56 R_a and daily clear-sky insolation (Gauss-Legendre); seeded
       cloud-cover and turbulence fields (fBm, PCG32)
 
-## 2.0.0 — the port to Cyrius
+## 2.0.0 — the port to Cyrius (2026-12-23)
 
 - [x] Every module and feature of 1.1.1, its tests, benches and example ([ADR 001](../adr/001-port-to-cyrius.md))
 - [x] One error limit: every result within 1 ulp of the exact one, the same bits on x86_64, aarch64 and Windows
       ([ADR 002](../adr/002-one-error-limit.md))
 - [x] Every kind of difference from 1.1.1 recorded with both values ([conflicts.md](conflicts.md))
-- [ ] Released: `VERSION`, the changelog's date and the tag are the maintainer's
+- [ ] Tagged and released, by the maintainer
 
 ## Better models
 

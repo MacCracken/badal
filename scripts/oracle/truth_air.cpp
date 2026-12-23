@@ -41,7 +41,7 @@ static void pressure() {
     Arg density{'u', 0.01, 1.5, {1.225, 0, -1, 1e-16, 1}};
     Arg slope{'u', -0.02, 0.02, {0, 0.001, -0.001}};
     add("badal_barometric_pressure", {{'u', -500, 30000, {0, 1000}}, pa, kelvin}, [](const double *a) {
-        return one(a[2] <= 0 ? R(0) : R(a[1]) * exp(-K().g * R(a[0]) / (K().r * R(a[2]))));
+        return one(a[2] <= 0 ? R(0) : grown(R(a[1]), -K().g * R(a[0]) / (K().r * R(a[2]))));
     });
     add("badal_pressure_gradient_force", {slope, density}, [](const double *a) { return one(std::fabs(a[1]) < TINY ? R(0) : -R(a[0]) / R(a[1])); });
     add("badal_geostrophic_wind_speed", {slope, density, f}, [](const double *a) {
@@ -55,7 +55,7 @@ static void pressure() {
     });
     add("badal_sea_level_correction", {pa, {'u', -400, 6000, {0, 1000}}, kelvin}, [](const double *a) {
         R t = R(a[2]) + K().lapse * R(a[1]) / R(2);
-        return one(t <= R(0) ? R(a[0]) : R(a[0]) * exp(K().g * R(a[1]) / (K().r * t)));
+        return one(t <= R(0) ? R(a[0]) : grown(R(a[0]), K().g * R(a[1]) / (K().r * t)));
     });
     add("badal_altimeter_setting", {pa, {'u', -400, 6000, {0, 1000}}, kelvin}, [](const double *a) {
         return one(isa_p((a[0] > 0 ? isa_h(R(a[0])) : R(0)) - R(a[1])));

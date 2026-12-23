@@ -5,9 +5,8 @@
 
 ## Version
 
-`VERSION` says **1.1.1**, the last of the Rust crate. The port is finished in the tree and is to be released as **2.0.0**: that number, the
-changelog's date and the tag are the maintainer's. `bash scripts/version-bump.sh 2.0.0` sets it in `VERSION` and the bundles once the
-changelog has the section.
+**2.0.0**, the port to Cyrius, dated 2026-12-23 in the changelog. The commit and the tag are the maintainer's; the tag starts the release, and
+the manifests that take badal by `tag = "2.0.0"` resolve once it is pushed. The Rust crate ends at 1.1.1.
 
 ## Toolchain
 

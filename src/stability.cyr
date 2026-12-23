@@ -615,6 +615,7 @@ fn _badal_next_piece(way, c): i64 {
     if (_badal_td_lt(top, limit) == 0) { _badal_td_copy(top, limit); }
     var s: BadalTd;
     _badal_td_sub(&s, base, top);                        # the series is in ln P, which falls
+    if (dry == 0 && _badal_hold(c, &y, &s) == 1) { _badal_td_sub(top, base, &s); }
     _badal_poly(now, c, _BADAL_DEGREE, &s);
     if (dry == 0 && _badal_boils(c, &y, &s, now) == 1) { return 0; }
     var k = 1;

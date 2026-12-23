@@ -30,6 +30,8 @@ A function that returns several values has a row for each one that differs.
 | `moist_adiabat_temperature(29.999999999999996, 7.647057827751704e-253, 79999.99999999996)` | 1.6018932218582425e+83 | InvalidPressure |  | the same, met on the way: the air comes to its own saturation vapour pressure at 36.78 K |
 | `moist_adiabatic_lapse_rate(283.15, 1000)` | 0.001785042126058074 | 0.0017849800305157689704… | 2.86e+11 | the same guard: the exact answer is the limit for air that is all vapour |
 | `moist_adiabatic_lapse_rate(303.15, 4000)` | 0.0019110804505628354 | 0.0019110602021926730222… | 9.34e+10 | the same |
+| `barometric_pressure(-1000, 0, 0.01)` | NaN | 0 |  | there is no pressure to begin with; 1.1.1 works out 0 × inf |
+| `sea_level_correction(0, 1000, -3.22)` | NaN | 0 |  | the same, through a column whose mean is 0.03 K |
 | `wet_bulb_temperature_psychrometric(30, 97, 6800)` | ComputationError | 29.475770729584813 |  | 1.1.1's Newton iteration ends without settling |
 | `wet_bulb_temperature_psychrometric(815, 50, 1000000000)` | 735.6006854156269 | InvalidTemperature |  | above 814.9 °C ASHRAE's balance can have more than one root, or none; 2.0.0 refuses over 814 °C |
 | `apply_coriolis(0.785, 1e+18, 10, 2)` | 8.189118614806215 | InvalidParameter |  | the time is 32 thousand million years: its last place is 128 s, a hundredth of a radian; 2.0.0 refuses angles of 2^40 rad or more |
@@ -69,6 +71,7 @@ A function that returns several values has a row for each one that differs.
 | `lifting_condensation_level_exact(20, 19.999999999, 100000)`, temperature | 293.1499999975875 | 293.14999999876126332… | 2.06e+04 | the same, on air closer still |
 | `lifting_condensation_level_exact(20, 19.999999999, 100000)`, height | 2.472357020563506e-07 | 1.2694756699873848420…e-07 | 4.54e+15 | the same, on air closer still |
 | `moist_adiabat_temperature(293.15, 100000, 50000)` | 264.6841903194594 | 264.68419030792354496… | 2.03e+05 | 1.1.1 goes in Runge-Kutta steps of 0.02 in ln P |
+| `moist_adiabat_temperature(45.96784405592458, 99999.99999999997, 6.784710177781264e+32)` | 3521691952.3997335 | 3521691952.9254501818… | 1.1e+06 | the same, on air that starts with almost no vapour |
 | `moist_adiabat_temperature(303.15, 50000, 4000)` | 236.03582681723466 | 236.03582680191722852… | 5.39e+05 | the same, over more steps |
 | `parcel_temperature(30, 20, 100000, 50000)` | 269.4036202962556 | 269.40362029049625816… | 1.01e+05 | both of these |
 | `lifted_index_from_surface(16.6, 7.3, 98000, -22.2)` | 0.004419735232108479 | 0.0044197619701125891424… | 3.08e+10 | both of these, in a difference of two temperatures |

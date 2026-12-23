@@ -40,6 +40,7 @@ The gates also need `g++`, MPFR and GMP with their headers, Python 3, `qemu-aarc
    ```
    **No result may be more than 1 ulp from the exact one, and the limit is never raised**
    ([ADR 002](docs/adr/002-one-error-limit.md)). If it cannot be met, the function is not ready.
+   One seed proves little: run several, and many rows. A row that was ever wrong goes into `scripts/oracle/cases.txt`.
 4. `bash scripts/oracle/truth.sh --golden write`, and put the digest that `tests/bits.tcyr` prints into it, when answers were meant to change.
 5. Put the formula and its source in [math.md](docs/architecture/math.md).
 6. `cyrius distlib --all` writes the bundles. It exits 1, since the two bridges do not compile without the core.

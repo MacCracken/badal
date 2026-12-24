@@ -1,210 +1,7 @@
-# thermal.cyr — heat and water between the ground and the air, with ushma's materials.
+# thermal.cyr — the ground under the weather, on ushma: heat into it, and what it loses to the sky.
 # spec: thermal.rs, 1.1.1's `thermo` feature; here the bundle dist/badal-thermo.cyr
 #
-# Results come from `out` pointers where there is more than one or a refusal is possible. A state is one that
-# badal_atmospheric_state_new made.
-
-# How the net radiation at a surface is spent (W/m²).
-struct BadalSurfaceEnergyBalance {
-    net_radiation: f64;                                  # what comes in; above 0 the surface warms
-    ground_heat_flux: f64;                               # into the soil
-    sensible_heat_flux: f64;                             # into the air, as heat
-    latent_heat_flux: f64;                               # into the air, as water vapour
-    residual: f64;                                       # what is left over: 0, since the parts are exact
-}
-
-# Puts the balance R = G + H + LE at `out`: G is ground_fraction, held to [0, 1], of the net radiation (W/m²), and H is
-# bowen_ratio times LE. The ratio may be below 0, as over a wet field in a warm wind; at -1 or below there is no such
-# split, and it is taken as 0, as a NaN is. An infinite one is that of a surface with nothing to evaporate: LE is 0 and
-# H all that the ground leaves. Returns BADAL_ERR_NONE.
-fn badal_surface_energy_balance(out: *BadalSurfaceEnergyBalance, net_radiation: f64, ground_fraction: f64,
-  bowen_ratio: f64): i64 {
-    var share: BadalTd;
-    var left: BadalTd;
-    var whole: BadalTd;
-    var beta: f64 = 0.0;
-    if (bowen_ratio > -1.0) { beta = bowen_ratio; }
-    _badal_td_set(&share, ground_fraction);
-    _badal_td_clamp(&share, &share, 0.0, 1.0);
-    _badal_td_rsub_d(&left, 1.0, &share);
-    _badal_td_mul_d(&share, &share, net_radiation);
-    _badal_td_mul_d(&left, &left, net_radiation);
-    out.net_radiation = net_radiation;
-    out.ground_heat_flux = _badal_td_round(&share);
-    out.latent_heat_flux = 0.0;
-    if (f64_is_finite(left.h) == 0) { out.latent_heat_flux = F64_NAN; }
-    if (f64_is_finite(beta) == 1) {
-        _badal_td_sum_dd(&whole, 1.0, beta);
-        _badal_td_div(&left, &left, &whole);
-        out.latent_heat_flux = _badal_td_round(&left);
-        _badal_td_mul_d(&left, &left, beta);
-    }
-    out.sensible_heat_flux = _badal_td_round(&left);
-    var sum: f64 = out.ground_heat_flux + out.latent_heat_flux + out.sensible_heat_flux;
-    out.residual = 0.0;
-    if (sum != sum) { out.residual = F64_NAN; }          # not the sum: processors differ in the NaN of inf - inf
-    return BADAL_ERR_NONE;
-}
-
-# r = the vapour pressure that a state's air lacks (Pa), and es = what it would hold.
-fn _badal_deficit_td(r: *BadalTd, es: *BadalTd, state: *BadalAtmosphericState): i64 {
-    var t: BadalTd;
-    _badal_celsius_td(&t, state.temperature_k);
-    _badal_saturation_td(es, &t);
-    _badal_td_sum_dd(r, 100.0, -state.humidity_percent);
-    _badal_td_div_d(r, r, 100.0);
-    return _badal_td_mul(r, r, es);
-}
-
-# How much water a reference field of grass gives the air (mm a day), not negative: FAO-56, eq. 6, (0.408 Δ (Rn -
-# G) + γ 900/(T + 273) u₂ (es - ea))/(Δ + γ (1 + 0.34 u₂)), for the net radiation and the heat into the soil
-# (MJ/m² a day) and the wind at 2 m (m/s). γ is 0.665e-3 of the state's pressure, eq. 8; es and Δ are
-# badal_saturation_vapor_pressure and its slope. 0 where the air is too cold for any vapour, es = 0.
-#must_use
-fn badal_penman_monteith_et0(state: *BadalAtmosphericState, net_radiation_mj: f64, ground_heat_flux_mj: f64,
-  wind_speed_2m: f64): f64 {
-    var es: BadalTd;
-    var lack: BadalTd;
-    _badal_deficit_td(&lack, &es, state);
-    if (net_radiation_mj != net_radiation_mj || ground_heat_flux_mj != ground_heat_flux_mj
-      || wind_speed_2m != wind_speed_2m) { return F64_NAN; }
-    if (es.h <= 0.0) { return 0.0; }
-    var wind: f64 = _badal_wind_or_calm(wind_speed_2m);
-    var slope: BadalTd;                                  # Δ, es a b/(t + b)² (Pa/K)
-    var gamma: BadalTd;                                  # γ (Pa/K)
-    var a: BadalTd;
-    var b: BadalTd;
-    _badal_celsius_td(&a, state.temperature_k);
-    _badal_td_add(&a, &a, &_BADAL_TD_MAGNUS_B);
-    _badal_td_mul(&a, &a, &a);
-    _badal_td_mul(&slope, &es, &_BADAL_TD_MAGNUS_AB);
-    _badal_td_div(&slope, &slope, &a);
-    _badal_td_set(&gamma, state.pressure_pa);
-    _badal_td_mul_d(&gamma, &gamma, 665.0);
-    _badal_td_div_d(&gamma, &gamma, 1000000.0);
-    _badal_td_sum_dd(&a, net_radiation_mj, -ground_heat_flux_mj);
-    _badal_td_mul(&a, &a, &slope);
-    _badal_td_mul_d(&a, &a, 408.0);                      # the fraction × 1000, with es in Pa
-    _badal_celsius_td(&b, state.temperature_k);
-    _badal_td_add_d(&b, &b, 273.0);
-    _badal_td_div(&b, &lack, &b);
-    var x: f64[3];
-    x[0] = state.pressure_pa;
-    x[1] = wind;
-    x[2] = 5985.0;
-    _badal_td_mul_each(&b, &x, 3, 10000.0);              # γ × 900 is 0.5985 P
-    _badal_td_add(&a, &a, &b);
-    if (_badal_wide_lost(a.h, b.h) == 1) {               # a radiation below 0 takes all but what the wind gives
-        var left: BadalTd;
-        _badal_wide_drying(&left, state.temperature_k, state.pressure_pa, state.humidity_percent, net_radiation_mj,
-          ground_heat_flux_mj, wind);
-        _badal_td_mul(&a, &b, &left);
-    }
-    _badal_td_prod_dd(&b, 34.0, wind);
-    _badal_td_div_d(&b, &b, 100.0);
-    _badal_td_add_d(&b, &b, 1.0);
-    _badal_td_mul(&b, &b, &gamma);
-    _badal_td_add(&b, &b, &slope);
-    if (a.h <= 0.0) { return 0.0; }
-    _badal_td_mul_d(&b, &b, 1000.0);
-    _badal_td_div(&a, &a, &b);
-    return _badal_td_round(&a);
-}
-
-# The wind (m/s), or 0 for one below 0. A NaN stays one: a wind that is not known is no calm.
-#must_use
-fn _badal_wind_or_calm(wind_speed_ms: f64): f64 {
-    if (wind_speed_ms <= 0.0) { return 0.0; }
-    return wind_speed_ms;
-}
-
-# The evaporation from open water (mm a day): 2.6 (1 + 0.54 u₂)(es - ea), the vapour pressures in kPa, for the wind at
-# 2 m (m/s), one below 0 being calm. Penman's wind function (1948). A wind at 10 m is stronger, and gives too much.
-#must_use
-fn badal_open_water_evaporation(state: *BadalAtmosphericState, wind_speed_ms: f64): f64 {
-    var es: BadalTd;
-    var r: BadalTd;
-    var w: BadalTd;
-    _badal_deficit_td(&r, &es, state);
-    _badal_td_prod_dd(&w, _badal_wind_or_calm(wind_speed_ms), 54.0);
-    _badal_td_add_d(&w, &w, 100.0);
-    _badal_td_mul(&r, &r, &w);
-    _badal_td_mul_d(&r, &r, 26.0);
-    _badal_td_div_d(&r, &r, 1000000.0);
-    return _badal_td_round(&r);
-}
-
-# The heat a surface gives the air (W/m²): ρ cp C u (T_surface - T_air) for the transfer coefficient C = 0.003,
-# temperatures (K), a wind (m/s), one below 0 being calm, and a density (kg/m³). Below 0 the surface takes it.
-#must_use
-fn badal_sensible_heat_flux(surface_temp_k: f64, air_temp_k: f64, wind_speed_ms: f64, air_density: f64): f64 {
-    var r: BadalTd;
-    var x: f64[3];
-    x[0] = _badal_wind_or_calm(wind_speed_ms);
-    x[1] = air_density;
-    x[2] = 3015.0;                                       # 1000 × 0.003 × 1005
-    _badal_td_sum_dd(&r, surface_temp_k, -air_temp_k);
-    _badal_td_mul_each(&r, &x, 3, 1000.0);
-    return _badal_td_round(&r);
-}
-
-# The heat that water evaporating from a surface takes with it (W/m²): ρ L C u Δq m, for Δq = 0.622 (es(T_surface) -
-# ea)/P, C = 0.003, the surface's temperature (K), a wind (m/s), one below 0 being calm, and the share m of the surface
-# that is wet, held to [0, 1]. No less than 0. The pressure cancels against the density's, and only at 0 Pa, where there
-# is no air to take the vapour, is the flux 0 for all that.
-#
-# With es = 611.2 e^(a - a b/(T - T_pole)) the difference is es(T_surface) (1 - e^x), for x = ln(RH/100) + a b (T_air -
-# T_surface)/((T_surface - T_pole) (T_air - T_pole)), which keeps its digits when the two are close, and is 0 when they
-# are the same. ln(RH/100) is taken by way of RH - 100 near saturation, and as it stands in drier air, so that it is
-# relatively exact in both.
-#must_use
-fn badal_latent_heat_flux(state: *BadalAtmosphericState, surface_temp_k: f64, wind_speed_ms: f64,
-  moisture_availability: f64): f64 {
-    if (surface_temp_k != surface_temp_k || wind_speed_ms != wind_speed_ms
-      || moisture_availability != moisture_availability) { return F64_NAN; }
-    if (state.pressure_pa <= 0.0) { return 0.0; }        # no air
-    var r: BadalTd;
-    var t: BadalTd;
-    var x: BadalTd;
-    var over: BadalTd;
-    var factors: f64[3];
-    _badal_celsius_td(&t, surface_temp_k);
-    _badal_saturation_td(&r, &t);
-    if (r.h <= 0.0) { return 0.0; }
-    _badal_td_set(&over, state.temperature_k);
-    _badal_td_sub(&over, &over, &_BADAL_TD_MAGNUS_ZERO_K);
-    if ((over.h <= 0.0 || state.humidity_percent <= 0.0) == 0) {                     # else the air has no vapour
-        _badal_td_sum_dd(&x, state.temperature_k, -surface_temp_k);
-        _badal_td_div(&x, &x, &over);
-        _badal_td_set(&over, surface_temp_k);
-        _badal_td_sub(&over, &over, &_BADAL_TD_MAGNUS_ZERO_K);
-        _badal_td_div(&x, &x, &over);
-        _badal_td_mul(&x, &x, &_BADAL_TD_MAGNUS_AB);
-        if (state.humidity_percent < 50.0) {
-            _badal_td_set(&t, state.humidity_percent);
-            _badal_td_div_d(&t, &t, 100.0);
-            _badal_td_ln(&t, &t);
-        } else {
-            _badal_td_sum_dd(&t, state.humidity_percent, -100.0);
-            _badal_td_div_d(&t, &t, 100.0);
-            _badal_td_ln1p(&t, &t);
-        }
-        _badal_td_add(&x, &x, &t);
-        if (x.h >= 0.0) { return 0.0; }
-        _badal_td_expm1(&x, &x);
-        _badal_td_neg(&x, &x);
-        _badal_td_mul(&r, &r, &x);
-    }
-    _badal_td_div(&r, &r, &_BADAL_TD_R_AIR);
-    _badal_td_div_d(&r, &r, 10.0);
-    factors[0] = 45717.0;                                # 10 × 2 450 000 × 0.003 × 0.622
-    factors[1] = _badal_wind_or_calm(wind_speed_ms);
-    factors[2] = moisture_availability;                  # the share that is wet
-    if (factors[2] < 0.0) { factors[2] = 0.0; }
-    if (factors[2] > 1.0) { factors[2] = 1.0; }
-    _badal_td_mul_each(&r, &factors, 3, state.temperature_k);
-    return _badal_td_round(&r);
-}
+# Results come from `out` pointers, and badal_ground_weather's are put on the grid, since each can be refused.
 
 # Puts the heat that goes into the ground (W/m²) at `out`: Fourier's k (T_surface - T_deep)/depth, for two temperatures
 # (K), a depth (m) and an ushma material. BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not finite,
@@ -264,27 +61,104 @@ fn badal_radiative_cooling(surface_temp_k: f64, sky_temp_k: f64, emissivity: f64
     return BADAL_ERR_NONE;
 }
 
-# How fast heat spreads through air (m²/s) at a density (kg/m³): 0.026/(ρ cp), the conductivity being that near 20
-# °C. 0 for no air.
-#must_use
-fn badal_air_thermal_diffusivity(density: f64): f64 {
-    if (density <= 0.0) { return 0.0; }
+# Puts the weather on the left end of an ushma grid, which stands for the surface of the ground, of a road or of a
+# wall: the h (W/(m² K)) and the T_fluid (K) of that end, which takes the heat h (T_fluid - T). Call it before each
+# step of the grid, which ushma's own functions do.
+#
+# A surface at T gets (1 - a) S + ε L - ε σ T⁴ + f (T_air - T) - LE (W/m²). The end's line is the tangent to that at
+# T₀, the temperature of node 0 now, where it is exact:
+#
+#   h = f + 4 ε σ T₀³        T_fluid = ((1 - a) S + ε L + 3 ε σ T₀⁴ + f T_air - LE)/h
+#
+# T_fluid is where the line comes to 0, not the temperature of any air, and may be below 0 K where much evaporates. The
+# end keeps its k, and nothing else of the grid changes.
+#
+# `film_w_m2k` is f, what the wind takes and nothing else. The 5.7 + 3.8 V of badal_atmospheric_htc may already hold
+# radiation and free convection (Duffie & Beckman, as Kaplani & Kaplanis quote them); Watmuff et al. (1977) give 2.8 +
+# 3.0 V instead. Where badal_latent_heat_flux gives LE, take its own transfer, 1005 × 0.003 ρ V, which is that of
+# badal_sensible_heat_flux.
+#
+# S and L are the light and the long-wave radiation that come down on the surface (W/m²), a its albedo and ε its
+# emissivity. An S below 0, as an instrument may read at night, is none. An L below 0 is refused: no sky sends that, and
+# a net flux, which can be below 0, holds the surface's own radiation already.
+#
+# LE is the heat that evaporation takes (W/m²), below 0 for dew, of which badal_latent_heat_flux has none. It is held
+# for the step: h does not know that a warmer surface evaporates more. On wet ground in a fresh wind a step of some
+# minutes makes the surface swing for that. Give f + s and LE + s (T_air - T₀) instead, s being how much LE grows with
+# a kelvin of the surface: the line is then the tangent for the evaporation too.
+#
+# BADAL_ERR_INVALID_TEMPERATURE for a surface or an air that is not finite and above 0 K; BADAL_ERR_INVALID_PARAMETER
+# for a grid without nodes, a left end that is not convective, an f or an L that is below 0 or not finite, an a or an ε
+# outside [0, 1], and an S or an LE that is not finite; BADAL_ERR_COMPUTATION where h is 0, which lets no heat pass, or
+# where an f64 cannot hold one of the two. The grid is then as it was.
+fn badal_ground_weather(grid: *UsGrid1D, state: *BadalAtmosphericState, film_w_m2k: f64, shortwave_w_m2: f64,
+  albedo: f64, emissivity: f64, longwave_down_w_m2: f64, latent_w_m2: f64, err: *BadalError): i64 {
+    var end: *UsBoundaryCondition = us_grid1d_left(grid);
+    if (grid.nodes == 0 || us_grid1d_len(grid) < 1) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "the ground's grid has no nodes", 0, 0);
+    }
+    if (end.kind != US_BOUNDARY_CONVECTIVE) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "the grid's left end is not convective", 0, 0);
+    }
+    var surface: f64 = us_grid1d_node(grid, 0);
+    var air: f64 = state.temperature_k;
+    var e = _badal_check_kelvin(surface, err);
+    if (e == BADAL_ERR_NONE) { e = _badal_check_kelvin(air, err); }
+    if (e != BADAL_ERR_NONE) { return e; }
+    if ((film_w_m2k >= 0.0) == 0 || f64_is_finite(film_w_m2k) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "film {} W/(m² K) must be finite and non-negative",
+          load64(&film_w_m2k), 0);
+    }
+    if ((longwave_down_w_m2 >= 0.0) == 0 || f64_is_finite(longwave_down_w_m2) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "longwave {} W/m² must be finite and non-negative",
+          load64(&longwave_down_w_m2), 0);
+    }
+    if ((albedo >= 0.0 && albedo <= 1.0) == 0 || (emissivity >= 0.0 && emissivity <= 1.0) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "albedo {} and emissivity {} must be in [0, 1]",
+          load64(&albedo), load64(&emissivity));
+    }
+    if (f64_is_finite(shortwave_w_m2) == 0 || f64_is_finite(latent_w_m2) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_PARAMETER, "shortwave {} and latent heat {} W/m² must be finite",
+          load64(&shortwave_w_m2), load64(&latent_w_m2));
+    }
+    var light: f64 = 0.0;
+    if (shortwave_w_m2 > 0.0) { light = shortwave_w_m2; }
+    var h: BadalTd;
     var r: BadalTd;
-    var d: BadalTd;
-    _badal_td_prod_dd(&d, density, 1005000.0);
-    _badal_td_set(&r, 26.0);
-    _badal_td_div(&r, &r, &d);
-    return _badal_td_round(&r);
-}
-
-# The heat that a wind (m/s) takes from a flat surface (W/(m² K)): Jürges' 5.7 + 3.8 V, meant for up to 5 m/s. 5 in
-# calm air, or for a length (m) at or below 0, which has no other part.
-#must_use
-fn badal_atmospheric_htc(wind_speed_ms: f64, length_scale_m: f64): f64 {
-    if (wind_speed_ms <= 0.0 || length_scale_m <= 0.0) { return 5.0; }
-    var r: BadalTd;
-    _badal_td_prod_dd(&r, 38.0, wind_speed_ms);
-    _badal_td_add_d(&r, &r, 57.0);
-    _badal_td_div_d(&r, &r, 10.0);
-    return _badal_td_round(&r);
+    var x: BadalTd;
+    var factors: f64[4];
+    factors[0] = emissivity;
+    factors[1] = surface;
+    factors[2] = surface;
+    factors[3] = surface;
+    _badal_td_copy(&r, &_BADAL_TD_STEFAN_BOLTZMANN);
+    _badal_td_mul_each(&r, &factors, 4, 1.0);            # ε σ T₀³
+    _badal_td_mul_d(&h, &r, 4.0);
+    _badal_td_add_d(&h, &h, film_w_m2k);
+    if (h.h <= 0.0) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "no heat passes a surface without film and emissivity", 0, 0);
+    }
+    _badal_td_mul_d(&r, &r, 3.0);
+    _badal_td_mul_d(&r, &r, surface);
+    _badal_td_prod_dd(&x, film_w_m2k, air);
+    _badal_td_add(&r, &r, &x);
+    _badal_td_prod_dd(&x, emissivity, longwave_down_w_m2);
+    _badal_td_add(&r, &r, &x);
+    _badal_td_sum_dd(&x, 1.0, -albedo);
+    _badal_td_mul_d(&x, &x, light);
+    _badal_td_add(&r, &r, &x);
+    _badal_td_add_d(&r, &r, -latent_w_m2);               # the only term that can be below 0
+    if (_badal_wide_lost(r.h, latent_w_m2) == 1) {
+        _badal_wide_ground(&r, surface, air, film_w_m2k, light, albedo, emissivity, longwave_down_w_m2, latent_w_m2);
+    }
+    _badal_td_div(&r, &r, &h);
+    var film: f64 = _badal_td_round(&h);
+    var fluid: f64 = _badal_td_round(&r);
+    if (f64_is_finite(film) == 0 || f64_is_finite(fluid) == 0) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "the ground's end comes to {} W/(m² K) and {} K", load64(&film),
+          load64(&fluid));
+    }
+    end.h = film;
+    end.t_fluid = fluid;
+    return BADAL_ERR_NONE;
 }

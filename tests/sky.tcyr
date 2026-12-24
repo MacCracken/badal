@@ -53,6 +53,46 @@ fn radiation() {
     is_nan(badal_net_radiation(inf, 1.0, 0.0, 0.0), "... a white surface: inf × 0");
 }
 
+# The sky's emissivity for a temperature (K), a humidity (%) and a cover.
+fn sky(kelvin: f64, humidity: f64, cover: f64): f64 {
+    var s: BadalAtmosphericState;
+    badal_atmospheric_state_new(&s, kelvin, 101325.0, humidity, 0.0, 0);
+    return badal_sky_emissivity(&s, cover);
+}
+
+fn heavens() {
+    test_group("the sky's emissivity");
+    var e: f64 = badal_saturation_vapor_pressure(20.0) / 200.0;                              # 50 % of it, in hPa
+    var root: f64 = f64_pow(e / 293.15, 1.0 / 7.0);
+    near(sky(293.15, 50.0, 0.0), 1.24 * root, 0.00000000000001, "Brutsaert's clear sky");
+    root = f64_pow(e / 2931.5, 1.0 / 7.0);
+    near(sky(293.15, 50.0, 0.0), 1.723 * root, 0.0001, "... with 1.723 for e in kPa");
+    inside(sky(293.15, 50.0, 0.0), 0.7, 0.8, "which is some three quarters in fair weather");
+    less(sky(273.15, 50.0, 0.0), sky(293.15, 50.0, 0.0), "less in the cold");
+    less(sky(293.15, 20.0, 0.0), sky(293.15, 50.0, 0.0), "... and in dry air");
+    var clear: f64 = sky(280.0, 70.0, 0.0);
+    near(sky(280.0, 70.0, 1.0), 0.16 * clear + 0.84, 0.0000000000000005, "Unsworth and Monteith's overcast sky");
+    near(sky(280.0, 70.0, 0.5), 0.58 * clear + 0.42, 0.0000000000000005, "... and half of one");
+    same(sky(280.0, 70.0, 1.5), sky(280.0, 70.0, 1.0), "a cover over 1 is 1");
+    same(sky(280.0, 70.0, -0.5), clear, "... and below 0 none");
+    is_nan(sky(280.0, 70.0, F64_NAN), "a NaN is no cover");
+    is_nan(sky(280.0, 0.0, F64_NAN), "... in dry air, too");
+    less(sky(311.85, 100.0, 0.0), 1.0, "saturated air at 38.7 °C is not quite black");
+    same(sky(311.95, 100.0, 0.0), 1.0, "... and at 38.8 °C it is");
+    same(sky(330.0, 100.0, 0.3), 1.0, "... under clouds, too, and never more");
+    same(sky(280.0, 0.0, 0.0), 0.0, "air without any vapour sends nothing");
+    same(sky(280.0, 0.0, 1.0), 0.84, "... but its clouds do");
+    same(sky(29.6, 100.0, 0.0), 0.0, "no vapour below the formula's pole");
+    var s: BadalAtmosphericState;
+    badal_atmospheric_state_sea_level(&s);
+    s.temperature_k = F64_NAN;
+    s.humidity_percent = 0.0;
+    is_nan(badal_sky_emissivity(&s, 0.0), "a state with a NaN gives one");
+    s.temperature_k = 288.15;
+    s.humidity_percent = F64_NAN;
+    is_nan(badal_sky_emissivity(&s, 0.5), "... and with a NaN for its humidity, under clouds");
+}
+
 # rust src/radiation.rs: diurnal_range_clear_sky, diurnal_range_clouds_damp, diurnal_range_negative_radiation
 # rust src/radiation.rs: equilibrium_temperature_earth, equilibrium_temperature_no_albedo
 # rust src/radiation.rs: equilibrium_temperature_full_albedo
@@ -292,6 +332,25 @@ fn bridges() {
     same(badal_frost_risk(F64_NAN, 15), 0.0, "none for a NaN");
 }
 
+# Treado & Kusuda (1981), NBS Technical Note 1148, eq. 5: 110 lm/W on level ground, under any cloud.
+fn daylight() {
+    test_group("the light of the day");
+    same(badal_irradiance_to_illuminance(1000.0), 110000.0, "110 000 lux for 1000 W/m²");
+    same(badal_irradiance_to_illuminance(1.0), BADAL_DAYLIGHT_EFFICACY, "its factor");
+    same(badal_irradiance_to_illuminance(0.0), 0.0, "none for none");
+    same(badal_irradiance_to_illuminance(-2.0), -220.0, "below 0 for an instrument that reads below 0");
+    same(badal_irradiance_to_illuminance(F64_POS_INF), F64_POS_INF, "infinite light");
+    is_nan(badal_irradiance_to_illuminance(F64_NAN), "a NaN for a NaN");
+    var other = 0xFFF8000000000001;                      # a NaN of another sign and payload
+    var light: f64 = badal_irradiance_to_illuminance(load64(&other));
+    var one: f64 = F64_NAN;
+    assert_eq(load64(&light), load64(&one), "... always the same one");
+    var noon: f64 = badal_clear_sky_irradiance(0.5, BADAL_CLEAR_SKY_TRANSMISSIVITY);
+    inside(badal_irradiance_to_illuminance(noon), 90000.0, 105000.0, "a clear noon");
+    inside(badal_irradiance_to_illuminance(badal_cloud_attenuated_irradiance(noon, 1.0)), 20000.0, 30000.0,
+      "... and an overcast one");
+}
+
 # ISO 9613-2:1996, table 2 (dB/km): a temperature (°C), a humidity (%), and the octaves from 63 Hz to 8 kHz.
 var octaves: f64[60] = {
     10.0, 70.0, 0.1, 0.4, 1.0, 1.9, 3.7, 9.7, 32.8, 117.0,
@@ -353,6 +412,7 @@ fn main(): i64 {
     var live = fl_live_count();
     sun();
     radiation();
+    heavens();
     warmth();
     insolation();
     days();
@@ -361,6 +421,7 @@ fn main(): i64 {
     supercells();
     severe();
     bridges();
+    daylight();
     absorption();
     return finish(live);
 }

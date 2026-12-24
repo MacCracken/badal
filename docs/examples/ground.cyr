@@ -1,0 +1,86 @@
+# ground.cyr — a concrete road under two clear days of June at 45° N, 0° E: badal's sun and weather on ushma's grid.
+#
+#   cyrius build docs/examples/ground.cyr build/ground && ./build/ground
+#
+# A project of its own needs float_text in its stdlib list for it.
+# It prints ground.expected: the temperatures (°C) of the air, of the road's surface and 0.1 m down, each hour.
+
+include "dist/badal.cyr"
+include "lib/ushma.cyr"
+include "dist/badal-thermo.cyr"
+
+const LATITUDE = 0.7853981633974483;                     # 45° N (rad)
+const MIDNIGHT = 2460482.5;                              # the Julian date of 21 June 2024, 0:00 universal time
+const WIND = 2.0;                                        # m/s
+const DEPTH = 1.0;                                       # of the road and what it lies on (m)
+const NODES = 41;                                        # one every 2.5 cm; node 0 is the surface
+const STEP = 300.0;                                      # s, 12 of them an hour
+
+# Prints a C string.
+fn words(s: cstring): i64 { return print(s, strlen(s)); }
+
+# Prints a temperature (K) in °C with one decimal, in a column.
+fn say(kelvin: f64): i64 {
+    var text[400];
+    var celsius: f64 = kelvin - 273.15;
+    var n = fmt_float_fixed_buf(load64(&celsius), &text, 1);
+    var k = n;
+    while (k < 9) { words(" "); k = k + 1; }
+    return print(&text, n);
+}
+
+# The air at an hour: 14 °C at 3:00 and 26 °C at 15:00, with the vapour of a dew point of 10 °C.
+fn air_at(state: *BadalAtmosphericState, hour: f64): i64 {
+    var t: f64 = 293.15 + 6.0 * badal_valley_wind_phase(hour);                  # a day's wave: -1 at 3:00, 1 at 15:00
+    var full: f64 = badal_saturation_vapor_pressure(t - 273.15);                # it takes °C, all else here kelvins
+    var humidity: f64 = badal_relative_humidity(badal_saturation_vapor_pressure(10.0), full);
+    return badal_atmospheric_state_new(state, t, 101325.0, humidity, 0.0, 0);
+}
+
+# Prints the road's two days.
+fn main(): i64 {
+    alloc_init();
+    var road: UsMaterial;
+    var known, unknown = us_material_preset(US_MATERIAL_CONCRETE, &road);
+    var top: UsBoundaryCondition;
+    var bottom: UsBoundaryCondition;
+    us_boundary_convective(&top, 0.0, 293.15, road.conductivity);               # badal writes its h and T_fluid
+    us_boundary_insulated(&bottom);
+    var room: UsGrid1D[1];
+    var grid: *UsGrid1D = &room;
+    var alpha: f64 = road.conductivity / (road.density * road.specific_heat);   # m²/s
+    var made, why = us_grid1d_new(grid, NODES, DEPTH, alpha, 293.15, &top, &bottom);
+    if (known == Err || made == Err) { return 1; }
+
+    var film: f64 = 2.8 + 3.0 * WIND;                                           # the wind alone, W/(m² K)
+    var air: BadalAtmosphericState;
+    println("day hour      air  surface    0.1 m");
+    var k = 0;
+    while (k < 48 * 12) {
+        var hour: f64 = f64_from(k % 288) / 12.0;
+        if (air_at(&air, hour) != BADAL_ERR_NONE) { return 2; }
+        var now: f64 = MIDNIGHT + f64_from(k) / 288.0;
+        var light: f64 = badal_sun_irradiance(now, LATITUDE, 0.0, BADAL_CLEAR_SKY_TRANSMISSIVITY);
+        var sky: f64 = badal_atmospheric_longwave(badal_sky_emissivity(&air, 0.0), air.temperature_k);
+        if (k % 12 == 0) {
+            words("  ");
+            print_num(1 + k / 288);
+            if (k % 288 < 120) { words(" "); }
+            words("   ");
+            print_num(k % 288 / 12);
+            say(air.temperature_k);
+            say(us_grid1d_node(grid, 0));
+            say(us_grid1d_node(grid, 4));
+            println("");
+        }
+        # An albedo of 0.3, an emissivity of 0.9, and a dry road: no latent heat.
+        if (badal_ground_weather(grid, &air, film, light, 0.3, 0.9, sky, 0.0, 0) != BADAL_ERR_NONE) { return 3; }
+        var stepped, refused = us_grid1d_step_crank_nicolson(grid, STEP);
+        if (stepped == Err) { return 4; }
+        k = k + 1;
+    }
+    return 0;
+}
+
+var status = main();
+sys_exit_group(status);

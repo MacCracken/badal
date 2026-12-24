@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """doc_links.py: every relative link in the documentation names a file that exists; every badal_*, Badal* or BADAL_* name that the
-README, the guides and the architecture notes use is one that src/ has; the version is VERSION's wherever a document names the current
+README, the guides and the architecture notes use is one that src/ has, and every call of theirs has as many arguments as the function
+takes, a number with a point where that takes an f64 and one without where it does not; the version is VERSION's wherever a document names the current
 one; and the workflows fetch, and are allowed, no more than they need.
 
     python3 -I -B scripts/doc_links.py
@@ -74,6 +75,35 @@ def workflows():
         yield f".github/workflows: {writes} permissions to write, not the release's one"
 
 
+def arguments(text, i):
+    """The arguments of the call whose bracket opens before text[i], or None where the text has no end of it."""
+    depth, start, found = 0, i, []
+    for j in range(i, min(len(text), i + 600)):
+        if text[j] in "([":
+            depth += 1
+        elif text[j] in ")]" and depth:
+            depth -= 1
+        elif text[j] in "),;" and not depth:
+            found.append(text[start:j].strip())
+            start = j + 1
+            if text[j] != ",":
+                return [a for a in found if a] if text[j] == ")" else None
+    return None
+
+
+def calls(text, takes):
+    """The calls in a document that the library would not take, or would take for another."""
+    for m in re.finditer(r"\b(badal_\w+)\(", text):
+        given, types = arguments(text, m.end()), takes.get(m[1])
+        if given is None or types is None or "…" in "".join(given) or any(a.endswith("...") for a in given):
+            continue
+        if len(given) != len(types):
+            yield f"{m[1]} takes {len(types)} arguments, not {len(given)}"
+        for k, (a, real) in enumerate(zip(given, types), 1):
+            if re.fullmatch(r"-?\d+(\.\d+)?", a) and ("." in a) != real:
+                yield f"{m[1]}: {a} is no {'f64' if real else 'integer'}, argument {k}"
+
+
 def put(new):
     texts = {f: versions(f, new) for f in current()}
     absent = [f.relative_to(ROOT) for f in NAMING if not texts[f][0]]
@@ -91,6 +121,10 @@ def main():
     version = (ROOT / "VERSION").read_text().strip()
     bad, links, names = list(workflows()), 0, set()
     has = set(re.findall(r"\w+", "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "src").glob("*.cyr")))) | {"BADAL_LOG", "BADAL_LOGGING"}
+    takes = {}
+    for p in (ROOT / "src").glob("*.cyr"):
+        for m in re.finditer(r"^fn (badal_\w+)\(([^)]*)\)", p.read_text(encoding="utf-8"), re.M):
+            takes[m[1]] = [bool(re.search(r": f64$", a.strip())) for a in m[2].split(",") if a.strip()]
     for f in files:
         text = f.read_text(encoding="utf-8")
         where = f.relative_to(ROOT)
@@ -105,6 +139,7 @@ def main():
                 names.add(name)
                 if name not in has:
                     bad.append(f"{where}: {name} is no name of the library")
+            bad += [f"{where}: {what}" for what in calls(text, takes)]
     for f in current():
         found = versions(f)[0]
         bad += [f"{f.relative_to(ROOT)}: names {v} as the current version, which is {version}" for v in found if v != version]

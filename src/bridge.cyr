@@ -1,5 +1,5 @@
-# bridge.cyr — what the other AGNOS science libraries ask of the air: pavan (flow), goonj (sound), prakash (light) and
-# vanaspati (plants). Plain numbers in and out; none of them is needed to build this.
+# bridge.cyr — what the other AGNOS science libraries ask of the air: pavan (flow), goonj (sound), prakash (light),
+# vanaspati (plants) and bhava (characters). Plain numbers in and out; none of them is needed to build this.
 
 # The standard atmosphere at a geopotential altitude (m): `var density, temperature, pressure = …`, in kg/m³, K and
 # Pa.
@@ -194,4 +194,17 @@ fn badal_frost_risk(temperature_celsius: f64, day_of_year): f64 {
     _badal_td_mul_d(&r, &r, tenths);
     _badal_td_div_d(&r, &r, 80.0);
     return _badal_td_round(&r);
+}
+
+# The illuminance (lux) that daylight gives a surface, for the irradiance (W/m²) it gives the same surface: 110 lm/W
+# times the sunlight of the whole spectrum, the sun's and the sky's together. An irradiance below 0 gives an illuminance
+# below 0, as badal_cloud_attenuated_irradiance does. The factor is "an average value representing all types of cloud
+# conditions", measured on level ground with an average error of 8 %: Treado & Kusuda (1981), NBS Technical Note 1148,
+# eq. 5. It is for daylight, not for lamps. At dusk badal's irradiance is 0, and so is this, while the sky is still
+# bright.
+#must_use
+fn badal_irradiance_to_illuminance(irradiance_w_m2: f64): f64 {
+    var lux: f64 = irradiance_w_m2 * BADAL_DAYLIGHT_EFFICACY;
+    if (lux != lux) { return F64_NAN; }
+    return lux;
 }

@@ -2,6 +2,66 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-24
+
+The bridges: what a program needs to put badal's weather beside the other AGNOS libraries ([guide](docs/guides/bridges.md),
+[ADR 006](docs/adr/006-bridges.md)). Every function of 2.0.1 is there and gives the same bits. A program changes its tag and nothing else.
+
+### Added
+- **sun** (new module, in the core): the sun at a Julian date of universal time, by the U.S. Naval Observatory's
+  [approximate formulas](https://aa.usno.navy.mil/faq/sun_approx), good to about an arcminute from 1800 to 2200. `badal_sun_at` gives its declination,
+  the equation of time and its distance; `badal_sun_position` its zenith angle and its azimuth over a place; `badal_sun_irradiance` its light on level ground,
+  with the distance counted. A date more than 2,000 years from 2000 gives NaNs. Beside a VSOP87 sun the
+  declination was within 0.3′ in 1950 to 2050; `badal_solar_declination`, which knows the day of the year alone and stays as it was, was up to 1.5° off.
+- **condition** (new module, in the core): `badal_weather_condition(cloud_fraction, precipitation, visibility_m, thunder)` names the weather with one of twelve
+  `BADAL_WEATHER_*`: thunder first, then what falls, then fog under 1000 m, then the sky by its eighths, or unknown for a NaN cover. Thunder is the
+  caller's to say. The order is WMO-No. 306's and FMH-1's, the words the National Weather Service's. `badal_weather_name`, `badal_weather_to_json` and
+  `badal_weather_from_json`, as the other enums have them.
+- **thermal** (`dist/badal-thermo.cyr`): `badal_ground_weather` puts the weather on the left end of ushma's `UsGrid1D`, the surface of the ground, of a road or
+  of a wall: the film coefficient and the fluid temperature that are the tangent to the surface's balance (light, long-wave, its own σ T⁴ and the wind) at its
+  temperature now, with the evaporation as a given number. On wet ground in a wind the guide has the lines that put the evaporation's slope in,
+  too. The program steps the grid with ushma's functions. A grid that is refused is left as it was.
+- **coupling** (`dist/badal-fluids.cyr`): `badal_flood_ground` lays ground under the water of a pravash state and sets pravash so that the water runs. Each
+  cell keeps its depth and its speed. On a slope of 1 in 100 with cells of 2 m, 60 mm of water runs at 0.47 m/s after 20 s, against 0.08 with pravash's own
+  settings; Manning's formula gives 0.51.
+- **moisture**: `badal_atmospheric_state_moist_density`, the density of a state's air with its vapour. Saturated air at 35 °C and 1013.25 hPa has 1.1214 kg/m³,
+  where `badal_atmospheric_state_density`, dry air's, has 1.1455.
+- **radiation**: `badal_sky_emissivity`, how much of a black body's heat a clear or a cloudy sky sends down, by Brutsaert (1975) and Unsworth & Monteith
+  (1975): the emissivity that `badal_atmospheric_longwave` takes.
+- **bridge**: `badal_irradiance_to_illuminance`, lux of daylight: 110 lm/W times the sunlight's irradiance (Treado & Kusuda 1981, with an average error of 8 %).
+  `BADAL_DAYLIGHT_EFFICACY` is the factor.
+- **docs**: [bridges.md](docs/guides/bridges.md), a recipe and the traps for ushma, pravash, pavan, bhava, garjan, goonj and prakash. Three
+  examples, [sun.cyr](docs/examples/sun.cyr), [ground.cyr](docs/examples/ground.cyr) and [flood.cyr](docs/examples/flood.cyr), which the gates build and compare on
+  three targets.
+- **oracle**: truths for the nine new functions that compute, and rows where each is hard: the sun on the meridian, on the horizon and overhead, an evaporation
+  that takes all but 2⁻⁵³ to 2⁻²⁶⁵ of what a surface gets, a level half way between two f64s.
+- **tests**: `sun.tcyr` holds the sun to the Observatory's own almanac at eleven places and times, and to the example of NREL's Solar Position Algorithm.
+- **benches**: nine, for the new functions.
+- **scripts**: `doc_links.py` compares every call in the README, the guides and the architecture notes with the function's own arguments: how many there are, and
+  whether a number is an f64 or an integer.
+
+### Changed
+- **surface** (new module, in the core): `badal_surface_energy_balance`, `badal_penman_monteith_et0`, `badal_open_water_evaporation`, `badal_sensible_heat_flux`,
+  `badal_latent_heat_flux`, `badal_air_thermal_diffusivity` and `badal_atmospheric_htc` have moved there from `dist/badal-thermo.cyr`. They need nothing of ushma, so a
+  program that wants evapotranspiration takes `dist/badal.cyr` alone. One that has both bundles finds them as before.
+- A program without `dce`, or for aarch64 or Windows, whose builds keep what is not called, grows by the new functions of the core.
+
+### Fixed
+- **coupling**: two comments. pravash's own damping takes 63 % of the water's speed each second, so what `badal_flood_from_rainfall` makes hardly runs until
+  `badal_flood_ground` has been called. pravash's step takes the wind of `badal_apply_pressure_gradient` out again: the wind of a pressure map is
+  `badal_geostrophic_wind`'s. No result changes.
+- **radiation**: the comments of `badal_solar_declination`, `badal_day_length` and `badal_sunrise_sunset` point to `badal_sun_at`, whose declination is of a date.
+  **atmosphere**: that of `badal_atmospheric_state_density` to the density with the vapour.
+- **soorat**: the comment of `badal_precipitation_map_uniform` says that its type is the map's own code (0 rain, 1 snow, 2 sleet, 3 hail) and not a
+  `BADAL_PRECIPITATION_*`.
+
+### Performance
+- The functions of 2.0.1 take the time they took: over ten turns of each release, one after the other on x86_64, the least times of the 54 benches differ by −4.0 % to
+  +2.1 %, on a machine that was doing other work. `badal_penman_monteith_et0`, now in the core: 5.80 → 5.83 µs.
+- New, a call: `badal_sun_at` 13.1 µs, `badal_sun_position` 19.8 µs, `badal_sun_irradiance` 15.4 µs, `badal_sky_emissivity` 5.74 µs,
+  `badal_atmospheric_state_moist_density` 3.30 µs, `badal_ground_weather` 1.69 µs, `badal_weather_condition` 19 ns, `badal_irradiance_to_illuminance` 10 ns, and
+  `badal_flood_ground` 170 µs for 64 × 64 cells. All are in [the table](docs/benchmarks-rust-v-cyrius.md).
+
 ## [2.0.1] - 2026-12-23
 
 An audit of 2.0.0 and its repairs: 123 findings, listed in the [report](docs/audit/2026-12-23-audit.md). No name, argument or error code changed,

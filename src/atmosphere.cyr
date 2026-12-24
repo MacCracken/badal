@@ -284,7 +284,7 @@ fn badal_atmospheric_state_humidity_percent(s: *BadalAtmosphericState): f64 { re
 #must_use
 fn badal_atmospheric_state_altitude_m(s: *BadalAtmosphericState): f64 { return s.altitude_m; }
 
-# The density of the air as dry air (kg/m³).
+# The density of the air as dry air (kg/m³). badal_atmospheric_state_moist_density counts the vapour.
 #must_use
 fn badal_atmospheric_state_density(s: *BadalAtmosphericState): f64 { return badal_air_density(s.pressure_pa,
       s.temperature_k); }

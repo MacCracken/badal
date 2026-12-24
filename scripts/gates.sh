@@ -105,12 +105,17 @@ consumer() { # consumer <target> <program> <define...> : builds it without a war
 }
 for t in elf aarch64 pe; do
     beside "basic-$t" '^Lapse' consumer $t docs/examples/basic.cyr
+    beside "sun-$t" '^sunset ' consumer $t docs/examples/sun.cyr
+    beside "ground-$t" '^  2   23' consumer $t docs/examples/ground.cyr
+    beside "flood-$t" ' mm at the foot$' consumer $t docs/examples/flood.cyr
     beside "bundles-$t" '^badal.s bundles: ' consumer $t tests/bundles.cyr
     beside "bundles-log-$t" '^badal.s bundles: ' consumer $t tests/bundles.cyr -D BADAL_LOGGING
 done
 join
 for t in elf aarch64 pe; do
-    diff "$OUT/basic-$t.log" docs/examples/basic.expected || FAILED+=("basic-$t: not docs/examples/basic.expected")
+    for example in basic sun ground flood; do
+        diff "$OUT/$example-$t.log" docs/examples/$example.expected || FAILED+=("$example-$t: not docs/examples/$example.expected")
+    done
     diff "$OUT/bundles-elf.log" "$OUT/bundles-$t.log" || FAILED+=("bundles-$t: not elf's")
     diff "$OUT/bundles-elf.log" "$OUT/bundles-log-$t.log" || FAILED+=("bundles-log-$t: the events change an answer")
 done

@@ -114,6 +114,35 @@ static void moisture() {
     });
 }
 
+// The two gases of moist air (Dalton's law): dry air with the pressure that the vapour leaves, and the vapour. The library has them in one
+// fraction.
+static Answer moist_density(const double *a) {
+    if (!(a[0] >= 0) || !(a[2] >= 0) || std::isnan(a[1])) return one(nan_());
+    if (a[0] == 0 && a[1] > 0) return one(R(INF));                                           // the density grows without end
+    R t(a[0]), p(a[1]), e = es(t - K().kelvin) * R(a[2]) / R(100);
+    if (p < e || a[0] == 0) return a[1] == 0 && e < R(SMALLEST) && a[0] > 0 ? Answer::outside() : one(nan_());
+    return one((p - e) / (K().r * t) + e / (K().rv * t));
+}
+
+// Registered last, so that the rows that the others draw stay what they were.
+void register_moist_air() {
+    Arg kelvin{'u', 150, 340, {273.15, 308.15, 288.15, 29.65, 29.649999999999977, 29.7, 35, 0, -0.0, -5, 1e-3, NaN}};
+    Arg pressure{'l', 1, 200000, {101325, 100000, 611.2, 0, -0.0, -1, INF, NaN}};
+    Arg percent{'u', 0, 100, {0, 100, 50, 1e-6, -0.0, -1, NaN}};
+    add("badal_atmospheric_state_moist_density", {kelvin, pressure, percent}, moist_density);
+    // Air that is nearly all vapour: the pressure is within some f64s, or some part, of the vapour's own.
+    add_drawn("badal_moist_density_near_vapour", [](std::mt19937_64 &rng, double *a) {
+        auto unit = [&] { return std::generate_canonical<double, 53>(rng); };
+        a[0] = rng() % 4 ? 180 + 220 * unit() : 30 + 150 * unit();
+        a[2] = rng() % 3 ? 100 * unit() : 100;
+        double e = (es(R(a[0]) - K().kelvin) * R(a[2]) / R(100)).d();
+        int steps = rng() % 4;
+        for (double to = rng() % 2 ? INFINITY : 0; steps--;) e = std::nextafter(e, to);
+        if (rng() % 4 == 0) e += std::ldexp(rng() % 2 ? e : -e, -(int)(1 + rng() % 52));
+        a[1] = e;
+    }, moist_density);
+}
+
 static void wind() {
     Arg latitude{'u', -1.6, 1.6, {0, 0.7853981633974483, 1.5707963267948966, 1e-9, 1e6, INF, NaN}};
     Arg f{'u', -1.5e-4, 1.5e-4, {0, 1e-4, -1e-4, 1e-16, TINY, INF, NaN}};

@@ -11,8 +11,8 @@ include "tests/library.cyr"
 
 const ROUNDS = 60000;
 const ROOM = 700;
-const RECORDS = 9;                                       # forms that are records; the five enums follow them
-const FORMS = 14;
+const RECORDS = 9;                                       # forms that are records; the six enums follow them
+const FORMS = 15;
 const WORDS = 32;                                        # room for the largest record, in words
 
 var state = 0x2545F4914F6CDD1D;
@@ -38,9 +38,9 @@ fn expect(held, what: cstring): i64 {
 }
 
 # A form's codec: how it is written, how it is read, and what gives its memory back, 0 for one that has none.
-var writers: i64[14];
-var readers: i64[14];
-var drops: i64[14];
+var writers: i64[15];
+var readers: i64[15];
+var drops: i64[15];
 
 fn form(k, write, from, drop) {
     writers[k] = write;
@@ -64,6 +64,7 @@ fn forms() {
     form(11, &badal_threat_level_to_json, &badal_threat_level_from_json, 0);
     form(12, &badal_stability_class_to_json, &badal_stability_class_from_json, 0);
     form(13, &badal_intensity_to_json, &badal_intensity_from_json, 0);
+    form(14, &badal_weather_to_json, &badal_weather_from_json, 0);
     return 0;
 }
 
@@ -98,7 +99,8 @@ fn seed(k): cstring {
         11 => { return "\"\\u0048igh\""; }
         12 => { return "\"Stable\""; }
         13 => { return "\"Violent\""; }
-        14 => { return "debug,badal=warn,,05"; }
+        14 => { return "\"MostlyClear\""; }
+        15 => { return "debug,badal=warn,,05"; }
         _ => { return ",badal,Off,badal=+3,badal="; }
     }
     return "";

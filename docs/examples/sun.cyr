@@ -1,0 +1,46 @@
+# sun.cyr — the sun over a place at a date: its height and azimuth, its light, and sunrise and sunset by the clock.
+#
+#   cyrius build docs/examples/sun.cyr build/sun && ./build/sun
+#
+# A project of its own needs float_text in its stdlib list for it.
+# It prints sun.expected.
+
+include "dist/badal.cyr"
+
+const DEGREE = 0.017453292519943295;                     # rad
+
+# Prints a name, x with `places` decimals, and a unit.
+fn line(name: cstring, x: f64, places, unit: cstring): i64 {
+    var text[400];
+    print(name, strlen(name));
+    print(&text, fmt_float_fixed_buf(x, &text, places));
+    return println(unit);
+}
+
+# Prints the sun over a place near Denver: that of the example in NREL's Solar Position Algorithm.
+fn main(): i64 {
+    alloc_init();
+    # 17 October 2003, 19:30:30 UT, from the seconds since 1970, at 39.742476° N, 105.1786° W, 7 h behind.
+    var jd: f64 = 2440587.5 + 1066419030.0 / 86400.0;
+    var latitude: f64 = 39.742476 * DEGREE;
+    var longitude: f64 = -105.1786 * DEGREE;
+    var declination, equation, distance = badal_sun_at(jd);
+    line("declination  ", declination / DEGREE, 4, " °");
+    line("sundial less clock  ", equation, 2, " min");
+    line("distance  ", distance, 5, " au");
+    var zenith, azimuth = badal_sun_position(jd, latitude, longitude);
+    line("height  ", 90.0 - zenith / DEGREE, 3, " °");
+    line("azimuth  ", azimuth / DEGREE, 3, " °");
+    var clear: f64 = badal_sun_irradiance(jd, latitude, longitude, BADAL_CLEAR_SKY_TRANSMISSIVITY);
+    line("clear sky  ", clear, 1, " W/m²");
+    line("half covered  ", badal_cloud_attenuated_irradiance(clear, 0.5), 1, " W/m²");
+    # Solar time to the clock's: less the equation of time, and 4 minutes for each degree east of the zone's meridian.
+    var up, down = badal_sunrise_sunset(latitude, declination);
+    var late: f64 = -equation / 60.0 - (longitude / DEGREE + 105.0) / 15.0;
+    line("sunrise  ", up + late, 2, " h, UT-7");
+    line("sunset  ", down + late, 2, " h, UT-7");
+    return 0;
+}
+
+var status = main();
+sys_exit_group(status);

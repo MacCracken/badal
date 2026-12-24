@@ -1,0 +1,290 @@
+# sun.tcyr — the sun by date and place, beside the U.S. Naval Observatory's almanac and NREL's solar position
+# algorithm.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+const HALF_PI = 1.5707963267948966;
+const TWO_PI = 6.283185307179586;
+const J2000 = 2451545.0;
+
+# An angle in radians as degrees.
+fn deg(radians: f64): f64 { return radians * 57.29577951308232; }
+
+# The place and the time of the example in Reda & Andreas, "Solar Position Algorithm for Solar Radiation Applications"
+# (NREL/TP-560-34302, revised 2008), table A5.1: 17 October 2003, 19:30:30 UT, 39.742476° N, 105.1786° W.
+fn example() {
+    test_group("the example of NREL's solar position algorithm");
+    var when: f64 = 2452930.312847222;
+    var declination, equation, distance = badal_sun_at(when);
+    near(deg(declination), -9.31434, 0.0167, "its declination, to 1'");
+    near(equation, 14.641503, 0.05, "... the equation of time, to 3 s");
+    near(distance, 0.9965422974, 0.0001, "... the distance");
+    var zenith, azimuth = badal_sun_position(when, rad(39.742476), rad(-105.1786));
+    near(deg(zenith), 50.11162, 0.0333, "... the zenith angle, which is there 1' less by the air's refraction");
+    near(deg(azimuth), 194.34024, 0.0167, "... the azimuth");
+    # The source's formulas at that date, to the digits given.
+    near(deg(declination), -9.31553, 0.000005, "the declination of the Observatory's formula");
+    near(equation, 14.626, 0.0005, "... its equation of time");
+    near(distance, 0.9965373, 0.00000005, "... its distance");
+    near(deg(azimuth), 194.33626, 0.000005, "... and the azimuth by it");
+}
+
+# What the Observatory's service for celestial navigation gives for the sun (https://aa.usno.navy.mil/data/celnav): the
+# Julian date, the latitude and the longitude (°); and its declination, its hour angle at Greenwich, west from 0 to
+# 360, its altitude without refraction and its azimuth (°). From 1 July 1800 to 22 September 2049.
+const PLACES = 11;
+var almanac: f64[77] = {
+    2378678.0, 30.0, 31.0, 23.140567, 359.168688, 62.248626, 262.949055,
+    2396929.75, 51.5, 0.0, 23.45569, 269.68661, 17.961964, 74.656272,
+    2433283.25, 40.0, -105.0, -23.011131, 89.101332, 25.26757, 163.810492,
+    2451545.0, 0.0, 0.0, -23.032432, 359.178715, 66.953727, 178.069011,
+    2452930.312847222, 39.742476, -105.1786, -9.314321, 116.284495, 39.873917, 194.340229,
+    2456282.625, -35.0, 150.0, -23.435329, 225.470667, 72.263417, 306.546416,
+    2460390.0, 0.0, 0.0, 0.146548, 358.172689, 88.166823, 85.413967,
+    2460482.4166666665, 65.0, 25.0, 23.438217, 149.550982, -1.461355, 355.000149,
+    2460618.125, -22.9, -43.2, -15.339017, 49.112151, 80.602795, 322.527864,
+    2460351.875, 28.0, 77.0, -14.137397, 311.45182, 39.652066, 216.872686,
+    2469707.375, 21.0, -158.0, -0.118404, 136.888924, 60.479532, 133.031836,
+};
+
+fn places() {
+    test_group("the almanac's sun, over three centuries and eleven places");
+    var k = 0;
+    while (k < PLACES) {
+        var row = &almanac + 56 * k;
+        var when: f64 = load64(row);
+        var days: f64 = when - J2000;
+        var noon: f64 = f64_round(days);
+        var turned: f64 = 360.0 * (days - noon);
+        var gha: f64 = load64(row + 32);
+        var declination, equation, distance = badal_sun_at(when);
+        near(deg(declination), load64(row + 24), 0.0167, "the declination, to 1'");
+        var off: f64 = gha - turned - equation / 4.0;
+        var whole: f64 = f64_round(off / 360.0);
+        near(off - 360.0 * whole, 0.0, 0.0167, "the equation of time, to 1' of turn or 4 s");
+        var zenith, azimuth = badal_sun_position(when, rad(load64(row + 8)), rad(load64(row + 16)));
+        var altitude: f64 = load64(row + 40);
+        near(90.0 - deg(zenith), altitude, 0.02, "the altitude");
+        var bearing: f64 = load64(row + 48);
+        var across: f64 = f64_cos(rad(altitude));
+        near((deg(azimuth) - bearing) * across, 0.0, 0.02, "... and the azimuth");
+        k = k + 1;
+    }
+}
+
+# Earth's seasons in 2024 (https://aa.usno.navy.mil/data/Earth_Seasons), to the minute, and the almanac's declination
+# at the solstices.
+fn seasons() {
+    test_group("a year");
+    var spring, e1, r1 = badal_sun_at(2460389.629166667);
+    near(deg(spring), 0.0, 0.0167, "the March equinox, 20 March, 3:06");
+    var summer, e2, r2 = badal_sun_at(2460482.36875);
+    near(deg(summer), 23.438226, 0.0167, "the June solstice, 20 June, 20:51");
+    var autumn, e3, r3 = badal_sun_at(2460576.0305555556);
+    near(deg(autumn), 0.0, 0.0167, "the September equinox, 22 September, 12:44");
+    var winter, e4, r4 = badal_sun_at(2460665.888888889);
+    near(deg(winter), -23.438396, 0.0167, "the December solstice, 21 December, 9:20");
+    var d5, e5, nearest = badal_sun_at(2460312.5263888887);
+    var d6, e6, farthest = badal_sun_at(2460496.7125);
+    var day = 0;
+    var least: f64 = 2.0;
+    var most: f64 = 0.0;
+    while (day < 366) {                                  # from noon on 1 January
+        var d, e, r = badal_sun_at(2460311.0 + f64_from(day));
+        if (r < least) { least = r; }
+        if (r > most) { most = r; }
+        day = day + 1;
+    }
+    near(nearest, least, 0.00001, "the perihelion, 3 January, 0:38");
+    near(farthest, most, 0.00001, "the aphelion, 5 July, 5:06");
+    near(least, 0.98331, 0.0001, "1.00014 - 0.01671 - 0.00014 au at the nearest");
+    near(most, 1.01671, 0.0001, "1.00014 + 0.01671 - 0.00014 au at the farthest");
+}
+
+fn edges() {
+    test_group("dates and places that there are, and others");
+    var nan: f64 = F64_NAN;
+    var inf: f64 = F64_POS_INF;
+    var first: f64 = J2000 - 730500.0;
+    var last: f64 = J2000 + 730500.0;
+    var d, e, r = badal_sun_at(first);
+    assert(d == d && e == e && r == r, "2,000 years of 365.25 days before J2000.0");
+    var d2, e2, r2 = badal_sun_at(last);
+    assert(d2 == d2 && e2 == e2 && r2 == r2, "... and after it");
+    var bad: f64[7];
+    bad[0] = 1721044.9999999998;                         # the last f64 before the first date
+    bad[1] = 3182045.0000000005;                         # the first after the last
+    bad[2] = nan;
+    bad[3] = inf;
+    bad[4] = -inf;
+    bad[5] = 0.0;
+    bad[6] = -J2000;
+    var k = 0;
+    while (k < 7) {
+        assert(bad[k] < first || bad[k] > last || bad[k] != bad[k], "a date past them");
+        var x, y, z = badal_sun_at(bad[k]);
+        assert(x != x && y != y && z != z, "... has no sun");
+        var zenith, azimuth = badal_sun_position(bad[k], 0.7, 0.1);
+        assert(zenith != zenith && azimuth != azimuth, "... no sky");
+        is_nan(badal_sun_irradiance(bad[k], 0.7, 0.1, 0.75), "... and no light");
+        k = k + 1;
+    }
+    bad[0] = 1.5707963267948968;                         # the first f64 past a pole
+    bad[1] = -1.5707963267948968;
+    bad[5] = 2.0;
+    bad[6] = -40.0;
+    k = 0;
+    while (k < 7) {
+        var zenith, azimuth = badal_sun_position(J2000, bad[k], 0.1);
+        assert(zenith != zenith && azimuth != azimuth, "no place past a pole");
+        is_nan(badal_sun_irradiance(J2000, bad[k], 0.1, 0.75), "... nor light at one");
+        k = k + 1;
+    }
+    k = 2;
+    while (k < 5) {
+        var zenith, azimuth = badal_sun_position(J2000, 0.7, bad[k]);
+        assert(zenith != zenith && azimuth != azimuth, "a longitude that is no number is no place");
+        is_nan(badal_sun_irradiance(J2000, 0.7, bad[k], 0.75), "... with no light");
+        k = k + 1;
+    }
+    var declination, minutes, au = badal_sun_at(J2000);
+    var pole, any = badal_sun_position(J2000, HALF_PI, 1.0);
+    near(pole, HALF_PI - declination, 0.000000000000001, "the pole itself is a place");
+    var south, other = badal_sun_position(J2000, -HALF_PI, 1.0);
+    near(south, HALF_PI + declination, 0.000000000000001, "... and so is the other");
+}
+
+fn turns() {
+    test_group("longitudes and azimuths");
+    var zenith, azimuth = badal_sun_position(J2000, 0.7, 2.0);
+    var again, round = badal_sun_position(J2000, 0.7, 2.0 + TWO_PI);
+    near(again, zenith, 0.000000000000002, "a longitude past a turn is where it comes round to");
+    near(round, azimuth, 0.000000000000002, "... in azimuth, too");
+    var back, west = badal_sun_position(J2000, 0.7, 2.0 - TWO_PI);
+    near(back, zenith, 0.000000000000002, "... and on the other side");
+    var far, there = badal_sun_position(J2000, 0.7, 10000000000000000000000.0);
+    same(far, 1.4630607843803491, "one of 1e22 rad has all its turns taken off");
+    same(there, 2.221377705809615, "... to the last");
+    var morning, east = badal_sun_position(J2000 - 0.125, 0.7, 0.0);
+    inside(east, HALF_PI, 3.141592653589793, "a winter's sun is in the south-east at 9");
+    var evening, sets = badal_sun_position(J2000 + 0.125, 0.7, 0.0);
+    inside(sets, 3.141592653589793, 1.5 * 3.141592653589793, "... and in the south-west at 15");
+    var night, behind = badal_sun_position(J2000 + 0.5, 0.7, 0.0);
+    less(HALF_PI, night, "it is down at midnight");
+    assert(behind < 0.2 || behind > 6.1, "... due north");
+    var noon, over = badal_sun_position(J2000, -0.7, 0.0);
+    assert(over < 0.2 || over > 6.1, "and at noon it is due north from the south of the tropics");
+}
+
+fn light() {
+    test_group("sunlight on level ground");
+    var when: f64 = 2460390.0;
+    var phi: f64 = rad(20.0);
+    var lambda: f64 = rad(-10.0);
+    var declination, minutes, au = badal_sun_at(when);
+    var zenith, azimuth = badal_sun_position(when, phi, lambda);
+    var tau = 0;
+    while (tau <= 4) {
+        var share: f64 = 0.25 * f64_from(tau);
+        near(badal_sun_irradiance(when, phi, lambda, share), badal_clear_sky_irradiance(zenith, share) / (au * au),
+          0.000000000001, "badal_clear_sky_irradiance's, over the square of the distance");
+        tau = tau + 1;
+    }
+    near(badal_sun_irradiance(when, declination, rad(0.25 * -minutes), 1.0), 1361.0 / (au * au), 0.0000000001,
+      "the whole of the sunlight under the sun, above the air");
+    near(badal_sun_irradiance(2460312.5263888887, rad(-22.7), rad(171.0), 1.0), 1407.6, 0.5, "more in January");
+    less(badal_sun_irradiance(2460496.7125, rad(22.7), rad(104.6), 1.0), 1320.0, "less in July");
+    same(badal_sun_irradiance(when + 0.5, phi, lambda, 0.75), 0.0, "none at night");
+    same(badal_sun_irradiance(when + 0.5, phi, lambda, F64_NAN), 0.0, "... whatever the air is like");
+    same(badal_sun_irradiance(when + 0.5, phi, lambda, F64_POS_INF), 0.0, "... whatever");
+    is_nan(badal_sun_irradiance(when, phi, lambda, F64_NAN), "a NaN by day for an air that is one");
+    same(badal_sun_irradiance(when, phi, lambda, F64_POS_INF), badal_clear_sky_irradiance(zenith, F64_POS_INF),
+      "an infinite share is badal_clear_sky_irradiance's, too");
+}
+
+# A day at 51.5° N, by badal_day_length and badal_sunrise_sunset with the declination of the date.
+fn a_day() {
+    test_group("a day's length for a date");
+    var noon: f64 = 2460482.0;                           # 20 June 2024
+    var phi: f64 = rad(51.5);
+    var declination, minutes, au = badal_sun_at(noon);
+    var up, down = badal_sunrise_sunset(phi, declination);
+    near(down - up, badal_day_length(phi, declination), 0.0000001, "from sunrise to sunset");
+    var rises, east = badal_sun_position(noon + (up - 12.0 - minutes / 60.0) / 24.0, phi, 0.0);
+    near(deg(rises), 90.0, 0.01, "at sunrise, by the clock at Greenwich, the sun is on the horizon");
+    inside(deg(east), 48.0, 52.0, "... in the north-east");
+    var sets, west = badal_sun_position(noon + (down - 12.0 - minutes / 60.0) / 24.0, phi, 0.0);
+    near(deg(sets), 90.0, 0.01, "... and at sunset");
+    inside(deg(west), 308.0, 312.0, "... in the north-west");
+}
+
+# Rows at which a sum over the sky loses 64 to 124 of its bits, found by a search through some 24 million dates and, the
+# last of each table, at a longitude near 0. They are the arguments' bits, and those of the exact zenith angle and
+# azimuth, or irradiance, by scripts/oracle/truth_sun.cpp.
+const NEAR_ROWS = 15;
+var skies: i64[75] = {
+    0x413DD7ACA7A8E185, 0x3FD96EDA0DD0F5D8, 0xC50E33F9A34931F1, 0x40035543825A7AB4, 0x3B3A8A69ECFFE179,
+    0x413F185D3C73247E, 0x3FE3EC6B1A81D5EE, 0xEE9FD76977E0D0A9, 0x3FF921FB54442D18, 0x40145573CA0C8CD4,
+    0x41402C4F755CDC8E, 0xBFE4FE7FBA46BE9C, 0x5184C8C4BC243226, 0x3FF921FB54442D18, 0x4011B6FF7AE83D22,
+    0x4140BEE140030798, 0xBFE095C4A251A571, 0xBF3B40AD30ACF546, 0x4006443B775EBA32, 0x400921FB54442D18,
+    0x4141F7FBA18BBA86, 0xBFE0272EBBE6F055, 0x3F4AB0096EEC8DD9, 0x3FF921FB54442D18, 0x4012945EC0BD7C29,
+    0x4142A9130F09E248, 0xBFF0C3581569CD32, 0xBE5508CD5A53F779, 0x3FF921FB54442D18, 0x40167413FBFE051C,
+    0x414300B71BC5DA5E, 0x3FC8E1417E1DCDF8, 0xBFF5DD1DF5E61341, 0x3C95861E11AEE2D9, 0x4012D97C7F26B562,
+    0x414384FE7F5A9BC8, 0xBF461A1B4F1125C1, 0xBF37D000F169920B, 0x3BB1EB9BA7455DAC, 0x400E594C8AD12957,
+    0x41443D5DEAAA9C5D, 0x3FEB51F99D9AA2AE, 0xEEA03EEE5B8D4C53, 0x4002FE3005B6DC6F, 0x401921FB54442D18,
+    0x4144BBA81F9EC818, 0xBF2357AFA3435F29, 0xC8B498108F23CF9E, 0x3BF2889AAD1C67AC, 0x4012D97BF6C94D09,
+    0x41451095802C2022, 0xBFD518A75258F518, 0xBF44EC8CBCD283BE, 0x3FDD4A58A869093C, 0x401921FB54442D18,
+    0x4146380FFF663390, 0xBFE22A90A783FE68, 0x6D28F83B8B330C75, 0x3FEF28ABE896AF5E, 0x3B53D98B744F1F68,
+    0x41477B9BB0FF2DF3, 0xBFF10CEDC5E2FEF7, 0x3E8659D3958B5EC3, 0x3FF921FB54442D18, 0x400E9633EE220807,
+    0x4142E6E7E1FB8B9D, 0x3FC2B8BDB50AA3F6, 0xBBDDA138A6EBAB7C, 0x3FF921FB54442D18, 0x3FFCFBD735BD80B1,
+    0x4140442C80171DB8, 0xBFE6666666666666, 0x3D19C4A23E066171, 0x3FEABB8F4B59B4F8, 0x3977DF526AF80FB5,
+};
+const EDGE_ROWS = 8;
+var lights: i64[40] = {
+    0x413DD7ACA7A8E185, 0x3FD96EDA0DD0F5D8, 0xC50E33F9A34931F1, 0x3FE6666666666666, 0x0000000000000000,
+    0x413F185D3C73247E, 0x3FE3EC6B1A81D5EE, 0xEE9FD76977E0D0A9, 0x3FE6666666666666, 0x0000000000000000,
+    0x41402C4F755CDC8E, 0xBFE4FE7FBA46BE9C, 0x5184C8C4BC243226, 0x3FE6666666666666, 0x3BFEE4927F236EC9,
+    0x4141F7FBA18BBA86, 0xBFE0272EBBE6F055, 0x3F4AB0096EEC8DD9, 0x3FD9527ECA475069, 0x3B6D8D3DF8483E76,
+    0x4142A9130F09E248, 0xBFF0C3581569CD32, 0xBE5508CD5A53F779, 0x3FD3392C0D1DE627, 0x0000000000000000,
+    0x41443D5DEAAA9C5D, 0x3FEB51F99D9AA2AE, 0xEEA03EEE5B8D4C53, 0x3FE6666666666666, 0x0000000000000000,
+    0x41477B9BB0FF2DF3, 0xBFF10CEDC5E2FEF7, 0x3E8659D3958B5EC3, 0x3FE453DFC493091F, 0x0000000000000000,
+    0x4142E6E7E1FB8B9D, 0x3FC2B8BDB50AA3F6, 0xBBDDA138A6EBAB7C, 0x3FE8000000000000, 0x38D20469CD997F27,
+};
+
+fn hard() {
+    test_group("the sun on the meridian, on the horizon and overhead, to the last bit");
+    var k = 0;
+    while (k < NEAR_ROWS) {
+        var row = &skies + 40 * k;
+        var zenith, azimuth = badal_sun_position(load64(row), load64(row + 8), load64(row + 16));
+        assert_eq(load64(&zenith), load64(row + 24), "the zenith angle");
+        assert_eq(load64(&azimuth), load64(row + 32), "... and the azimuth");
+        assert(azimuth >= 0.0 && azimuth <= TWO_PI, "... from 0 to 2π");
+        k = k + 1;
+    }
+    k = 0;
+    while (k < EDGE_ROWS) {
+        var at = &lights + 40 * k;
+        var light: f64 = badal_sun_irradiance(load64(at), load64(at + 8), load64(at + 16), load64(at + 24));
+        assert_eq(load64(&light), load64(at + 32), "the light of a sun that just rises, or is just down");
+        k = k + 1;
+    }
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    example();
+    places();
+    seasons();
+    edges();
+    turns();
+    light();
+    a_day();
+    hard();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

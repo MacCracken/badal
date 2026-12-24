@@ -1,0 +1,106 @@
+# condition.cyr — the weather in one word, for a character or a game: a sky, fog, what falls, or a thunderstorm.
+
+# The weather at a place. Append-only, compared as integers.
+enum BadalWeather {
+    BADAL_WEATHER_UNKNOWN = 0;
+    BADAL_WEATHER_CLEAR = 1;
+    BADAL_WEATHER_MOSTLY_CLEAR = 2;
+    BADAL_WEATHER_PARTLY_CLOUDY = 3;
+    BADAL_WEATHER_MOSTLY_CLOUDY = 4;
+    BADAL_WEATHER_OVERCAST = 5;
+    BADAL_WEATHER_FOG = 6;
+    BADAL_WEATHER_RAIN = 7;                              # drizzle and freezing rain too
+    BADAL_WEATHER_SLEET = 8;
+    BADAL_WEATHER_SNOW = 9;
+    BADAL_WEATHER_HAIL = 10;
+    BADAL_WEATHER_THUNDERSTORM = 11;
+}
+
+# How many there are.
+const _BADAL_WEATHERS = 12;
+
+# The weather's name for people ("Mostly Clear"), or "Unknown".
+#must_use
+#pure
+fn badal_weather_name(kind): cstring {
+    match kind {
+        BADAL_WEATHER_MOSTLY_CLEAR => { return "Mostly Clear"; }
+        BADAL_WEATHER_PARTLY_CLOUDY => { return "Partly Cloudy"; }
+        BADAL_WEATHER_MOSTLY_CLOUDY => { return "Mostly Cloudy"; }
+        _ => { return _badal_weather_variant(kind); }
+    }
+    return "Unknown";
+}
+
+# The weather's name in JSON, one word as the other enums have it.
+#must_use
+#pure
+fn _badal_weather_variant(kind): cstring {
+    match kind {
+        BADAL_WEATHER_CLEAR => { return "Clear"; }
+        BADAL_WEATHER_MOSTLY_CLEAR => { return "MostlyClear"; }
+        BADAL_WEATHER_PARTLY_CLOUDY => { return "PartlyCloudy"; }
+        BADAL_WEATHER_MOSTLY_CLOUDY => { return "MostlyCloudy"; }
+        BADAL_WEATHER_OVERCAST => { return "Overcast"; }
+        BADAL_WEATHER_FOG => { return "Fog"; }
+        BADAL_WEATHER_RAIN => { return "Rain"; }
+        BADAL_WEATHER_SLEET => { return "Sleet"; }
+        BADAL_WEATHER_SNOW => { return "Snow"; }
+        BADAL_WEATHER_HAIL => { return "Hail"; }
+        BADAL_WEATHER_THUNDERSTORM => { return "Thunderstorm"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The weather, a BADAL_WEATHER_*, for a cloud cover (0 to 1), what falls (a BADAL_PRECIPITATION_*), a visibility (m) and
+# whether it thunders (0 or not). It is the first of these that holds:
+#
+#     thunder           a thunderstorm
+#     what falls        rain, for drizzle and freezing rain too; sleet, snow or hail
+#     the visibility    fog under 1000 m
+#     the cover         clear up to 0, mostly clear up to 2/8, partly cloudy up to 4/8, mostly cloudy under 8/8, and
+#                       overcast from there
+#
+# A number that is no kind of precipitation is none. A NaN visibility is not known, and no fog. A NaN cover gives
+# BADAL_WEATHER_UNKNOWN when nothing before it holds.
+#
+# The thunder is the caller's to say, since badal has no lightning: a game may set it for a cumulonimbus that rains, or
+# from a threat level on.
+#
+# The order: WMO-No. 306, regulation 12.2.6.4.1 and code table 4677, and FMH-1 (FCM-H1-2019), section 8.5. Fog: the WMO
+# International Cloud Atlas, "Fog compared with mist", and WMO-No. 306, regulation 15.8.15. The eighths: the National
+# Weather Service's glossary, "sky condition", which are those of FEW, SCT, BKN and OVC in FMH-1, table 9-5; between two
+# eighths as the ASOS User's Guide (1998), table 3, has it, where more than 4/8 and less than 8/8 is broken.
+#must_use
+fn badal_weather_condition(cloud_fraction: f64, precipitation, visibility_m: f64, thunder): i64 {
+    if (thunder != 0) { return BADAL_WEATHER_THUNDERSTORM; }
+    match precipitation {
+        BADAL_PRECIPITATION_DRIZZLE => { return BADAL_WEATHER_RAIN; }
+        BADAL_PRECIPITATION_RAIN => { return BADAL_WEATHER_RAIN; }
+        BADAL_PRECIPITATION_FREEZING_RAIN => { return BADAL_WEATHER_RAIN; }
+        BADAL_PRECIPITATION_SLEET => { return BADAL_WEATHER_SLEET; }
+        BADAL_PRECIPITATION_SNOW => { return BADAL_WEATHER_SNOW; }
+        BADAL_PRECIPITATION_HAIL => { return BADAL_WEATHER_HAIL; }
+        _ => { }
+    }
+    if (visibility_m < 1000.0) { return BADAL_WEATHER_FOG; }
+    if (cloud_fraction != cloud_fraction) { return BADAL_WEATHER_UNKNOWN; }
+    if (cloud_fraction <= 0.0) { return BADAL_WEATHER_CLEAR; }
+    if (cloud_fraction <= 0.25) { return BADAL_WEATHER_MOSTLY_CLEAR; }
+    if (cloud_fraction <= 0.5) { return BADAL_WEATHER_PARTLY_CLOUDY; }
+    if (cloud_fraction < 1.0) { return BADAL_WEATHER_MOSTLY_CLOUDY; }
+    return BADAL_WEATHER_OVERCAST;
+}
+
+# Appends the weather as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER for a
+# kind there is none of, or BADAL_ERR_OUT_OF_MEMORY; on both `out` is as it was.
+fn badal_weather_to_json(value, out: *BadalBuf): i64 {
+    return _badal_json_write_variant(value, &_badal_weather_variant, _BADAL_WEATHERS, out);
+}
+
+# Reads the `n` bytes at `p` as the JSON of one into the word at `out`. Returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE
+# or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+fn badal_weather_from_json(out, p, n, err: *BadalError): i64 {
+    return _badal_json_read_variant(out, p, n, err, &_badal_weather_variant, _BADAL_WEATHERS);
+}

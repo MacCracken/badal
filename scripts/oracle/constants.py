@@ -97,6 +97,8 @@ PUBLIC = [
     ("SOLAR_CONSTANT", F(1361), "The total solar irradiance at 1 au (W/m²). Kopp & Lean (2011), 1360.8 ± 0.5."),
     ("STEFAN_BOLTZMANN", SIGMA, "The Stefan-Boltzmann constant (W/(m² K⁴)): 2π⁵k⁴/(15h³c²) with the SI's exact h, c and k."),
     ("EARTH_ALBEDO", F("0.30"), "The Earth's mean albedo."),
+    ("DAYLIGHT_EFFICACY", F(110), "The luminous efficacy of daylight, the sun and the sky together, for all kinds of cloud (lm/W). Treado & "
+     "Kusuda (1981), NBS Technical Note 1148, eq. 5."),
     ("CLEAR_SKY_TRANSMISSIVITY", F("0.75"), "A clear sky's transmissivity."),
     ("ATMOSPHERIC_EMISSIVITY", F("0.75"), "The atmosphere's mean longwave emissivity."),
     ("LATENT_HEAT_VAPORIZATION", F(2450000), "The latent heat of vaporization at 20 °C (J/kg). FAO-56, annex 3."),
@@ -131,6 +133,13 @@ DERIVED = [
     ("GAMMA_BOTTOM", LV * LV / (CP * RV), "L²/(cp Rv) (K²)."),
 ]
 
+# Whole numbers, for the arithmetic in whole numbers of src/wide.cyr.
+WHOLE = [
+    ("SI_K", K * 10 ** 29, "The Boltzmann constant k (1e-29 J/K). Exact since the SI of 2019."),
+    ("SI_H", H * 10 ** 42, "The Planck constant h (1e-42 J s). Exact since the SI of 2019."),
+    ("SI_C", C, "The speed of light c (m/s). Exact by the metre's definition."),
+]
+
 # Rows of coefficients, in the order their function takes them.
 ROWS = [
     ("HEAT_INDEX", "The heat index in °F: the constant, T, RH, T RH, T², RH², T² RH, T RH², T² RH². NWS; Rothfusz (1990).",
@@ -146,6 +155,11 @@ ROWS = [
      "0.01275, 2239.1, 0.1068 and 3352.",
      "293.15 273.16 -6.8346 1.261 4.6151 40400 0.02 0.391 9 280 4.170 8686 1.84e-11 0.01275 2239.1 0.1068 3352.0".split()),
     ("SUTHERLAND", "Sutherland's law: 1.716e-5 Pa s at 273.15 K, and 110.4 K.", "1.716e-5 273.15 110.4".split()),
+    ("SOLAR", "The Sun at a date, in whole numbers of 1e-8 of a degree and of an au, D days after J2000.0, Julian date 2451545: the mean "
+     "anomaly g = 357.529 + 0.98560028 D, the mean longitude q = 280.459 + 0.98564736 D, the longitude q + 1.915 sin g + 0.020 sin 2g, "
+     "the distance 1.00014 - 0.01671 cos g - 0.00014 cos 2g, the obliquity 23.439 - 0.00000036 D, and a turn. U.S. Naval Observatory, "
+     "Computing Approximate Solar Coordinates.",
+     [F(c) * 10 ** 8 for c in "357.529 0.98560028 280.459 0.98564736 1.915 0.020 1.00014 -0.01671 -0.00014 23.439 -0.00000036 360".split()]),
 ]
 
 
@@ -206,6 +220,10 @@ def text():
                     "formulas use."), ""]
     for name, v, doc in PUBLIC:
         out += [*comment(doc), f"const BADAL_{name} = {positional(nearest(v))};"]
+    out.append("")
+    for name, v, doc in WHOLE:
+        assert v.denominator == 1
+        out += [*comment(doc), f"const _BADAL_{name} = {v.numerator};"]
     out.append("")
     values = {n: (v, d) for n, v, d in PUBLIC}
     for name in USED:

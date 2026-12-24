@@ -66,6 +66,10 @@ fn names() {
     spelt(&badal_threat_level_to_json, &badal_threat_level_from_json, THREATS);
     named(&badal_stability_class_name, CLASSES);
     spelt(&badal_stability_class_to_json, &badal_stability_class_from_json, CLASSES);
+    named(&badal_weather_name, "Unknown\0Clear\0Mostly Clear\0Partly Cloudy\0Mostly Cloudy\0Overcast\0Fog\0Rain\0"
+      + "Sleet\0Snow\0Hail\0Thunderstorm\0");
+    spelt(&badal_weather_to_json, &badal_weather_from_json, "Unknown\0Clear\0MostlyClear\0PartlyCloudy\0"
+      + "MostlyCloudy\0Overcast\0Fog\0Rain\0Sleet\0Snow\0Hail\0Thunderstorm\0");
     named(&badal_error_name, "None\0InvalidTemperature\0InvalidPressure\0InvalidHumidity\0InvalidAltitude\0"
       + "ComputationError\0InvalidParameter\0OutOfMemory\0Deserialize\0");
     var kinds = "no error\0invalid temperature: \0invalid pressure: \0invalid humidity: \0invalid altitude: \0"
@@ -284,6 +288,7 @@ fn documents() {
     refused(cloud, "\"Cirruses\"", "more than a name");
     refused(cloud, "{\"Cirrus\":5}", "a variant with a value");
     refused(cloud, "{\"Cirrus\":null,\"x\":null}", "two variants");
+    refused(&badal_weather_from_json, "\"Mostly Clear\"", "a name for people");
     var s: BadalAtmosphericState;
     told(badal_atmospheric_state_from_json(&s, "[1,1,1,1]", -1, err), BADAL_ERR_DESERIALIZE,
       "deserialize error: no document");

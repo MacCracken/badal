@@ -28,14 +28,14 @@
 ## 1.1.0 — Demand-gated extensions
 
 ### Integration
-- [ ] bhava 1.5: weather conditions → agent mood/behavior modulation
+- [x] bhava: weather conditions → agent mood/behavior modulation (2.1.0)
 
 ### Cross-Crate Bridges
 
 - [x] **`bridge.rs` module** — primitive-value conversions for cross-crate weather/atmospheric data
 - [x] **pavan bridge**: altitude (m) → air density (kg/m³), temperature (K), pressure (Pa); wind profile → free-stream velocity
 - [x] **goonj bridge**: temperature (°C), humidity (%) → speed of sound, air absorption coefficients (ISO 9613-1 since 1.1.1)
-- [ ] **garjan bridge**: rain rate (mm/hr), wind speed (m/s) → already consumed by garjan's bridge (document the interface)
+- [x] **garjan bridge**: rain rate (mm/hr), wind speed (m/s) → already consumed by garjan's bridge (documented in [bridges.md](../guides/bridges.md), 2.1.0)
 - [x] **prakash bridge**: atmospheric density profile → Rayleigh scattering optical depth; cloud cover fraction → diffuse/direct light ratio
 - [x] **vanaspati bridge**: temperature (°C), rainfall (mm), solar radiation (W/m²) → growing conditions parameters
 
@@ -77,6 +77,17 @@
 - [x] 1 ulp where a sum cancels past 150 bits: Coriolis, pressure gradient, Penman-Monteith (`src/wide.cyr`)
 - [x] A limit, a NaN or an error at each edge, never a number that would pass for a measurement
 - [x] Every call ends; every public function has a truth; the gates fail when what they check is missing
+- [x] Tagged and released, by the maintainer
+
+## 2.1.0 — the bridges (2026-12-24)
+
+- [x] The rules ([ADR 006](../adr/006-bridges.md)) and a recipe for each library ([bridges.md](../guides/bridges.md))
+- [x] The sun by date and place, `badal_sun_*`
+- [x] The weather on ushma's grid of the ground, `badal_ground_weather`, and the sky's emissivity
+- [x] Ground under a flood, `badal_flood_ground`
+- [x] The density of moist air
+- [x] The weather in a word, and daylight in lux
+- [x] ET₀ and six other functions in the core, without ushma
 - [ ] Tagged and released, by the maintainer
 
 ## Better models
@@ -87,7 +98,7 @@ these are leads, not citations.
 
 | Now | Better | Module |
 |---|---|---|
-| Speed of sound: 331.3 + 0.606 T + 0.0124 RH | Cramer (1993), for humid air | bridge |
+| Speed of sound: 331.3 + 0.606 T + 0.0124 RH | √(γ R T) of moist air as an ideal gas; Cramer (1993) to compare with | bridge |
 | Condensation level: 125 m a degree (Espy) | `badal_lifting_condensation_level_exact` is there; Romps (2017) has a closed form with the heat capacities of moist air | cloud |
 | Vapour pressure: Bolton (1980), over water only | Wexler/Hardy or IAPWS over water, Murphy & Koop (2005) over ice, and with it a frost point | moisture |
 | Virtual temperature: 1 + 0.608 q | the ratio of the gas constants in full | atmosphere |
@@ -99,15 +110,15 @@ these are leads, not citations.
 | Rain rate from CAPE and the kind of cloud | a scheme on moisture flux or precipitable water | precipitation |
 | Snow ratio in three steps of temperature | one with humidity and the profile (Roebber et al., 2003) | precipitation |
 | Freezing level at 6.5 °C/km | from a sounding | precipitation |
-| Declination: a cosine of the day | Spencer (1971), or falak's Sun; and the equation of time | radiation |
-| Clear sky: S τ cos z | Bird & Hulstrom (1981) or Ineichen & Perez (2002), with the Sun's distance | radiation |
+| Declination: a cosine of the day | `badal_sun_at` is there, for a date; jyotish has a Sun to the arcsecond | radiation |
+| Clear sky: S τ cos z | `badal_sun_irradiance` counts the Sun's distance; Bird & Hulstrom (1981) or Ineichen & Perez (2002) | radiation |
 | Diurnal range: one mixed layer over six hours | a surface energy balance through the day | radiation |
 | Sea breeze as a gravity current, slope wind without friction | scalings with friction and entrainment (Steyn 2003; Prandtl's slope flow) | mesoscale |
 | Heat island: Oke's exponent on a scale of its own | Oke (1973), P^0.27/(4.04 ū^0.56) | mesoscale |
 | SCP and STP without the CIN terms | SPC's current forms, −40/muCIN and (200 + CIN)/150 | severe |
 | Direct and diffuse light by cloud cover alone | Erbs et al. (1982), by the clearness index | bridge |
 | Frost risk as a heuristic | radiative cooling with the dew point and the wind | bridge |
-| Bulk transfer with a fixed 0.003; Jürges's h = 5.7 + 3.8 V | coefficients from the roughness and the stability (Monin-Obukhov) | thermal |
+| Bulk transfer with a fixed 0.003; Jürges's h = 5.7 + 3.8 V | coefficients from the roughness and the stability (Monin-Obukhov) | surface |
 
 ## hisab
 
@@ -118,8 +129,11 @@ constructor with a stream. As each closes there, badal's stand-in goes.
 | Item | Area |
 |------|------|
 | Stratified background for vertical-slice convection (dθ′/dt = −w ∂θ̄/∂z) | coupling |
+| The wind of a pressure map, put into a grid's cells (`badal_geostrophic_wind` gives one) | coupling |
+| Visibility from fog, rain and snow | condition |
+| Other stars and planets: which functions take another sun's light, in the guide | docs |
 | Humidity term (e_s·C_h) in the MSLP reduction | pressure |
-| `CloudType` / `PrecipitationType` ↔ soorat `u8` code helpers | integration |
+| `BADAL_CLOUD_*` / `BADAL_PRECIPITATION_*` to the codes of the render grids | soorat |
 | Equivalent potential temperature (theta-e) — the pseudo-adiabat is in place | atmosphere |
 | Foehn/chinook winds | mesoscale |
 | SHIP (significant hail parameter) | severe |

@@ -166,6 +166,28 @@ above gives −21.6 °C (`badal_wet_bulb_temperature_psychrometric`).
 Source: Stull, R. (2011). "Wet-Bulb Temperature from Relative Humidity and Air Temperature." *J. Appl. Meteor. Climatol.*, 50(11), 2267–2269; its range and errors as
 [NCL](https://www.ncl.ucar.edu/Document/Functions/Contributed/wetbulb_stull.shtml) quotes them.
 
+### Density of Moist Air
+```
+ρ = [P − e (1 − R/Rv)] / (R T)   [kg/m³]     e = RH/100 × e_s(T − 273.15)
+```
+Dalton's law for two ideal gases: dry air at the pressure P − e and the vapour at e, ρ = (P − e)/(R T) + e/(Rv T).
+R = 287.05287 and Rv = 461.5 J/(kg K), so 1 − R/Rv = 0.378; e_s as under Saturation Vapor Pressure. The oracle works
+out the sum of the two gases, the library the one fraction.
+
+| T | P | RH | moist | dry, P/(R T) |
+|---|---|---|---|---|
+| 15 °C | 101325 Pa | 50 % | 1.22111 | 1.22500 |
+| 25 °C | 101325 Pa | 100 % | 1.16992 | 1.18391 |
+| 35 °C | 101325 Pa | 100 % | 1.12143 | 1.14549 |
+
+`badal_atmospheric_state_density` takes the air for dry; the two agree to the bit at RH = 0. P/(R T_v), with T_v from
+`badal_virtual_temperature`, is the same law with rounded numbers, 0.608 for Rv/R − 1 = 0.60772 and 0.622 in q. At
+35 °C and saturation it is 9.8 parts in a million less.
+
+Edges: e = P is air that is all vapour, with the density P/(Rv T); e > P is a NaN. A state that
+`badal_atmospheric_state_new` did not check: +∞ at 0 K, or a NaN without a pressure; a NaN for a temperature, pressure
+or humidity below 0.
+
 ## Pressure
 
 ### Barometric Formula (isothermal)
@@ -382,6 +404,30 @@ z_freeze = T_surface / 0.0065   [m]
 ```
 Assumes standard lapse rate (6.5°C/km). Returns 0 if surface ≤ 0°C.
 
+### The Weather in a Word
+`badal_weather_condition` names the weather by the first of these that holds:
+
+| Asked first to last | Weather |
+|---|---|
+| it thunders (the caller says so) | thunderstorm |
+| what falls: drizzle, rain or freezing rain | rain |
+| … sleet, snow, hail | sleet, snow, hail |
+| visibility < 1000 m | fog |
+| cover n ≤ 0 | clear |
+| 0 < n ≤ 2/8 | mostly clear |
+| 2/8 < n ≤ 4/8 | partly cloudy |
+| 4/8 < n < 8/8 | mostly cloudy |
+| n ≥ 8/8 | overcast |
+
+A NaN visibility is one that is not known, and no fog. A NaN cover is `BADAL_WEATHER_UNKNOWN` when nothing before it holds. A number that is no
+kind of precipitation is none. badal has no lightning: a game may set the thunder for a cumulonimbus that rains, or from a threat level on.
+
+Sources: the order, WMO-No. 306, regulation 12.2.6.4.1 and code table 4677, and FMH-1 (FCM-H1-2019), section 8.5. Fog under 1 km, the WMO
+International Cloud Atlas, "Fog compared with mist", and WMO-No. 306, regulation 15.8.15. The eighths, the National Weather Service's
+[glossary](https://forecast.weather.gov/glossary.php?word=sky%20condition), "sky condition": clear 0/8, mostly clear 1/8 to 2/8, partly cloudy 3/8 to 4/8, mostly cloudy 5/8 to 7/8, cloudy
+8/8; the same as FEW, SCT, BKN and OVC in FMH-1, table 9-5. Between two eighths, the ASOS User's Guide (1998), table 3: more than 4/8 and less than
+8/8 is broken.
+
 ## Radiation
 
 ### Solar Declination
@@ -443,6 +489,92 @@ F = ε × σ × T⁴   [W/m²]
 ```
 σ = 2π⁵k⁴/(15h³c²) = 5.67037441918442945… × 10⁻⁸ W/(m²·K⁴), exact in the SI of
 2019, ε = emissivity.
+
+### Sky Emissivity — Brutsaert's clear sky, Unsworth & Monteith's clouds
+```
+ε₀ = 1.24 (e / T)^(1/7)              e in hPa, T in K, both of the air near the ground
+ε(c) = (1 − 0.84 c) ε₀ + 0.84 c      c = the share of the sky that is covered, held to [0, 1]
+L_down = ε(c) σ T⁴                   [W/m²]
+```
+e is RH/100 of the Bolton saturation pressure. The result is held to 1, which ε₀ passes in
+saturated air above 38.8 °C. Air without any vapour has ε₀ = 0, so 0 under a clear sky and
+0.84 c under clouds. A NaN cover gives a NaN. The form is for a nearly standard atmosphere and
+air near the ground. With e in kPa the factor is 1.723.
+
+It is worked out as ε₀ = 1.24 exp((m + ln(6.112 RH / (100 T))) / 7), m being Bolton's exponent.
+
+Sources: Brutsaert, W. (1975), *Water Resources Research* 11(5), 742–744, as quoted by Herrero, J.
+& Polo, M.J. (2012), *Hydrology and Earth System Sciences* 16, eq. 7, and by Flerchinger et al.
+(2009), *Water Resources Research*, table 1 (1.723 for kPa). The clouds: Unsworth, M.H. & Monteith,
+J.L. (1975), *Quarterly Journal of the Royal Meteorological Society* 101, 13–24, whose abstract has
+the form, derived for overcast skies.
+
+### The Sun by Date and Place (`badal_sun_at`, `badal_sun_position`, `badal_sun_irradiance`)
+```
+D = JD(UT) − 2451545.0
+g = 357.529° + 0.98560028° D                    mean anomaly
+q = 280.459° + 0.98564736° D                    mean longitude
+L = q + 1.915° sin g + 0.020° sin 2g            apparent ecliptic longitude
+R = 1.00014 − 0.01671 cos g − 0.00014 cos 2g    distance [au]
+e = 23.439° − 0.00000036° D                     obliquity
+tan RA = cos e sin L / cos L,   sin δ = sin e sin L
+EqT = q − RA, brought into half a turn; 1° is 4 min (sundial less clock)
+```
+Source: U.S. Naval Observatory, *Computing Approximate Solar Coordinates*,
+https://aa.usno.navy.mil/faq/sun_approx. It claims about 1′ within two centuries of 2000 and
+takes universal time.
+
+The right ascension's turns never have to be taken off:
+```
+L − RA = atan2((1 − cos e) sin L cos L, cos² L + cos e sin² L)
+EqT    = 4 [(L − RA) − (1.915° sin g + 0.020° sin 2g)]   [min]
+```
+Over a place at latitude φ and longitude λ (east positive), a Julian date beginning at noon:
+```
+h = 2π frac(JD) + λ + EqT                       hour angle
+cos z = sin φ sin δ + cos φ cos δ cos h
+tan A = −sin h / (tan δ cos φ − sin φ cos h)    azimuth from north through east
+```
+Source of the last two: the same Observatory, *Computing Altitude and Azimuth from Greenwich
+Apparent Sidereal Time*, https://aa.usno.navy.mil/faq/alt_az. They are worked out as one vector. With
+θ = 2π frac(JD) + λ + q, which is h + RA, and (x, y, w) = (cos L, cos e sin L, sin e sin L):
+```
+east  = y cos θ − x sin θ          s = x cos θ + y sin θ
+north = w cos φ − s sin φ          up = w sin φ + s cos φ
+z = atan2(√(east² + north²), up)   A = atan2(east, north), + 2π where below 0
+```
+So no arc tangent stands between a date and the sky, and a sun overhead or on the meridian keeps
+its digits. Where |east| or |up| is below 2⁻⁶⁴ the three sums are worked again in 320 bits or more.
+```
+I = S τ cos z / R²   [W/m²],   0 for cos z ≤ 0
+```
+S = 1361 W/m²; τ = 1 is the sunlight above the air.
+
+How good it is. Beside the sun of jyotish 2.1.0 (VSOP87), the worst difference was
+
+| Years | Declination | Equation of time |
+|---|---|---|
+| 1950 to 2050 | 0.30′ | 2.5 s |
+| 1800 to 2200 | 0.58′ | 4.2 s |
+| 0 to 4000 | 8.8′ | 61 s |
+
+against 1.47° in 1950 to 2050 for `badal_solar_declination`, which knows the day of the year alone.
+Against the example of Reda & Andreas, *Solar Position Algorithm for Solar Radiation Applications*
+(NREL/TP-560-34302, revised 2008), 17 October 2003, 19:30:30 UT, 39.742476° N, 105.1786° W:
+
+| | Report | badal |
+|---|---|---|
+| δ | −9.31434° | −9.31553° |
+| Equation of time | 14.6415 min | 14.626 min |
+| R | 0.9965423 au | 0.9965373 au |
+| Azimuth | 194.34024° | 194.33626° |
+
+Edges: a date more than 730,500 days (2,000 years of 365.25 days) from 2451545, or one that is no
+number, gives NaNs; both ends of the range have an answer. So does a latitude past a pole, where
+there is no place, and a longitude that is not finite. A longitude past a turn is where it comes round
+to, whatever its size. The angles are those of the sun's centre without refraction, which is some 34′
+at the horizon (the Observatory's *Rise, Set, and Twilight Definitions*). The azimuth is below 2π; just
+west of north its nearest f64 is 6.283185307179586, the f64 nearest 2π.
 
 ### Net Radiation
 ```
@@ -627,6 +759,16 @@ direct = w_dir / (w_dir + w_dif),  diffuse = w_dif / (w_dir + w_dif)
 ```
 Heuristic; the two fractions sum to 1.
 
+### Illuminance of Daylight (bhava)
+```
+E_v = 110 × E   [lux], E the irradiance of the whole solar spectrum on the same surface, the sun's and the sky's together [W/m²]
+```
+110 lm/W (`BADAL_DAYLIGHT_EFFICACY`) is "an average value representing all types of cloud conditions", fitted to measurements on a horizontal surface,
+with an average error of 8 % and the largest errors where there is least light. It does not hold for lamps, whose spectrum is another. An irradiance
+below 0 gives an illuminance below 0; a NaN gives a NaN. At dusk badal's irradiance is 0 while the sky is still bright, so this is 0 too early.
+
+Source: [Treado & Kusuda (1981)](https://nvlpubs.nist.gov/nistpubs/Legacy/TN/nbstechnicalnote1148.pdf), NBS Technical Note 1148, eq. 5. Littlefair gives 105 lm/W (1985) and 107 to 109 lm/W (1988).
+
 ### Viscosity — Sutherland (pavan)
 ```
 μ = 1.716×10⁻⁵ (T / 273.15)^1.5 (273.15 + 110.4) / (T + 110.4)   [Pa·s]
@@ -659,7 +801,51 @@ worked out in 320 to 2,560 bits (`src/wide.cyr`).
 Δu = −(Δt / ρ) ∂P/∂x,  Δv = −(Δt / ρ) ∂P/∂y   (central differences, interior cells)
 ```
 
-## Surface Thermal Coupling (`thermo`)
+### A Pressure Map on a Level Plane
+pravash's step makes the wind free of divergence: it solves for p and takes u −= ∇p. The wind of
+`badal_apply_pressure_gradient`, −∇P dt/ρ, is a gradient, so the step takes it out again. A low of
+10 hPa, shaped as e^(−r²/(2R²)) with R = 200 km, at 45° N in the middle of 64 × 64 cells of 25 km,
+steps of 300 s with MacCormack's advection and no viscosity: one push gives 0.738 m/s, and 0.0075
+is left after the step. Six hours of push, Coriolis turn and step end at 1.70 m/s, where the
+geostrophic wind has 23.9. That wind, put into the cells, is still 22.8 m/s after six hours of steps.
+
+### Ground under a Flood
+```
+level = z_new + (level_old − z_old)     where level_old > z_old, rounded once
+level = z_new                           where the cell was dry
+```
+pravash's `height` is the water's level and `ground` the bed. Its default damping, 0.999 a millisecond, multiplies the
+speed by 0.999^1000 = 0.368 each second, so by default it sets the speed and Manning's n hardly matters.
+`badal_flood_ground` sets damping 1, `use_riemann` 1 and gravity BADAL_G. A sheet of depth h then settles at Manning's
+speed, in SI units
+```
+v = h^(2/3) S^(1/2) / n   [m/s]     n in s/m^(1/3)
+```
+less what the cells take. With Audusse's hydrostatic reconstruction and a bed that falls by d = S dx from cell to cell,
+a uniform sheet is driven by g h S (1 − d/(2h)) for d ≤ h and by g h S × h/(2d) for d ≥ h. Friction grows with v², so
+```
+v / v_Manning = √(1 − d/(2h))   d ≤ h
+              = √(h/(2d))       d ≥ h
+```
+Measured with pravash 2.0.1 (60 cells, or 100 at 1 m and 200 at 0.05 m; n = 0.03):
+
+| h | S | cell | d/h | formula | pravash |
+|---|---|---|---|---|---|
+| 60 mm | 1 % | 10 m | 1.67 | 0.548 | 0.548 |
+| 10 mm | 5 % | 0.05 m | 0.25 | 0.935 | 0.937 |
+| 10 mm | 5 % | 1 m | 5 | 0.316 | 0.317 |
+| 10 mm | 5 % | 10 m | 50 | 0.100 | 0.100 |
+
+pravash also takes a level steeper than `breaking_threshold`, 0.5, for a breaking wave. The slope of the ground is part
+of that, so on ground steeper than 1 in 2 the water slows: at S = 0.51, 50 mm and n = 0.05 it has 0.39 of Manning's
+speed, and 0.95 with `breaking_threshold` 0 (900 × 3 cells of 2 cm, 1,500 steps of 2 ms).
+
+Source for the limit of the reconstruction: Delestre, O., Cordier, S., Darboux, F., James, F. (2012). "A limitation of
+the hydrostatic reconstruction technique for Shallow Water equations." *C. R. Math.* 350, 677–681, arXiv:1206.4986.
+Its abstract: the method "exhibits an abnormal behavior for some combinations of slope, mesh size and water height". The two factors above are worked out
+here, not taken from the paper.
+
+## The Surface
 
 ### Penman-Monteith Reference ET₀ (FAO-56 eq. 6)
 ```
@@ -707,3 +893,41 @@ where there is no air, though the pressure cancels in the formula.
 h = 5.7 + 3.8 V   [W/(m²·K)]
 ```
 
+## Surface Thermal Coupling (`thermo`)
+
+### The Weather on a Grid of the Ground (ushma)
+What a surface at T gets, in W/m²:
+```
+Q(T) = (1 − a) S + ε L − ε σ T⁴ + f (T_air − T) − LE
+```
+ushma's convective end takes h (T_fluid − T). `badal_ground_weather` gives it the tangent to Q at
+T₀, the temperature of the grid's first node:
+```
+h = −Q′(T₀) = f + 4 ε σ T₀³
+T_fluid = T₀ + Q(T₀)/h = ((1 − a) S + ε L + 3 ε σ T₀⁴ + f T_air − LE) / h
+```
+S = shortwave and L = longwave coming down, a = albedo, ε = emissivity, f = the wind's film
+coefficient, LE = the heat that evaporation takes, below 0 for dew. A step that moves the surface
+by δ leaves out 6 ε σ T₀² δ² and less: 0.03 W/m² for 1 K at 300 K. A steady state is exact, since Q is 0
+there and T_fluid = T₀.
+
+LE is held for the step, and its own slope s = dLE/dT is not in h. In a step longer than about ρ c Δx/s, with the
+ground's ρ c and its first cell Δx, a wet surface swings. With f + s for f and LE + s (T_air − T₀) for LE the line is
+the tangent for the evaporation too: its flux is less by s (T − T₀).
+
+T_fluid is where the tangent comes to 0, not a temperature of any air, and may be below 0 K. An S
+below 0 is no light. An L below 0 is refused: a net flux holds the surface's own radiation
+already. h = 0, with neither film nor emissivity, is refused, as is a surface or an air that is not
+finite and above 0 K.
+
+Only LE can take from the other terms, and it may cancel them far past the 159 bits of a
+triple-double, since they are products of eight free f64s and σ. Where less than 2⁻⁸⁰ of LE is
+left, the numerator is worked out in 320 or 2,560 bits (`src/wide.cyr`), with
+σ = 64 (π/2)⁵ k⁴/(15 h³ c²) from the SI's whole numbers, π by Machin's formula.
+
+f is the wind's part alone. `badal_atmospheric_htc`'s 5.7 + 3.8 V may already hold radiation and
+free convection (Duffie & Beckman, as quoted by Kaplani & Kaplanis,
+https://ueaeprints.uea.ac.uk/id/eprint/55094/1/EKaplani_SKaplanis_ThermalModel.pdf). Watmuff et al.
+(1977) give 2.8 + 3.0 V, as quoted there and in EnergyPlus's *Engineering Reference*. Where
+`badal_latent_heat_flux` gives LE, its own transfer goes with it: f = 1005 × 0.003 ρ V, that of
+`badal_sensible_heat_flux`.

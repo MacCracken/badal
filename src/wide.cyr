@@ -1,12 +1,13 @@
 # wide.cyr — numbers of 320 bits and more, for the few sums that are past a triple-double.
 #
 # A BadalTd keeps some 150 bits, and a sum whose terms nearly cancel can lose so many of them that too few are left for
-# an f64 (ADR 002): two f64s and an irrational number can agree in 106 bits, and three f64s on either side in all of
-# their 159. Such a sum, once _badal_wide_lost says that 80 bits are gone, is worked again here from the arguments: with
-# as many words as it should need and, if _badal_wide_sure still finds too few good bits left, with _BADAL_WIDE_LAST.
-# What that width gives is taken as it is. Its 2,560 bits hold any difference of two f64s times a third, whose bits lie
-# between 2^1024 and 2^-1074, so a sum of such products that is 0 comes out as 0. They are also what the sine and the
-# cosine of any f64 angle need, whose whole turns can take up 1,024 bits.
+# an f64 (ADR 002): two f64s and an irrational number can agree in 106 bits, three f64s on either side in all of their
+# 159, and the eight of the ground's balance in more than 300. Such a sum, once _badal_wide_lost says that 80 bits are
+# gone, is worked again here from the arguments: with as many words as it should need and, if _badal_wide_sure still
+# finds too few good bits left, with _BADAL_WIDE_LAST. What that width gives is taken as it is. Its 2,560 bits hold any
+# difference of two f64s times a third, whose bits lie between 2^1024 and 2^-1074, so a sum of such products that is 0
+# comes out as 0. They are also what the sine and the cosine of any f64 angle need, whose whole turns can take up 1,024
+# bits.
 #
 # A wide number is words in memory: its exponent e, its sign s and its significand of `n` words, the highest first,
 # with the top bit set: (-1)^s * 0.w * 2^e. All are finite. The caller keeps an i64 array of _BADAL_WIDE_SLOTS for
@@ -15,8 +16,10 @@
 #
 # No loop runs on: an angle's turns come off in 40 passes at the most, and a series has 7 to 20 terms a word. On x86_64
 # the sine and the cosine of a turn take 0.3 ms with the words that a day's need, 19 ms for the greatest latitude and
-# time, and 23 ms at the last width; a sum takes 1 to 3 µs, and 12 to 30 at the last width. A call works out a turn at
-# most twice, and a sum at most twice for each number that it returns.
+# time, and 23 ms at the last width; a sum takes 1 to 3 µs, and 12 to 30 at the last width, and the one with Stefan and
+# Boltzmann's constant in it 0.1 ms and 4 ms; the direction to a sun near the meridian or the horizon 0.4 ms, and 6 ms
+# at the greatest longitude. A call works out a turn at most twice, and a sum at most twice for each number that it
+# returns.
 #
 # The number, its normal form, its sum, its products and the test for a width are those of vanaspati's src/wide.cyr, by
 # the same author.
@@ -459,6 +462,60 @@ fn _badal_wide_drying(r: *BadalTd, temperature_k: f64, pressure_pa: f64, humidit
         _badal_wide_times(&b, n, &b, 5985, 1);
         _badal_wide_add(&a, n, &a, &b, 0);
         if (_badal_wide_sure(&a, b[0], n) == 1) { return _badal_wide_ratio(r, &a, &b); }
+        n = _BADAL_WIDE_LAST;
+    }
+    return 0;
+}
+
+# σ, Stefan and Boltzmann's constant (W/(m² K⁴)), in r: 64 (π/2)⁵ k⁴/(15 h³ c²) for the SI's exact k, h and c, whole
+# numbers of 1e-29 J/K, 1e-42 J s and 1 m/s.
+fn _badal_wide_stefan(r, n): i64 {
+    var quarter: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_quarter(&quarter, n);
+    _badal_wide_times(r, n, &quarter, 64 * _BADAL_SI_K, 15);
+    var k = 0;
+    while (k < 4) { _badal_wide_mul(r, n, &quarter, r); k = k + 1; }
+    k = 0;
+    while (k < 3) { _badal_wide_times(r, n, r, _BADAL_SI_K, _BADAL_SI_H); k = k + 1; }
+    _badal_wide_times(r, n, r, 10000000000, _BADAL_SI_C);
+    return _badal_wide_times(r, n, r, 1, _BADAL_SI_C);
+}
+
+# r = (1 - a) S + ε L + 3 ε σ T⁴ + f A - LE, which badal_ground_weather divides, where the evaporation LE takes nearly
+# all of the rest: for the surface's temperature T, the air's A, the film f, the light S and the albedo a, the
+# emissivity ε and the long-wave L. Without an emissivity it is a sum of products of f64s, and exact.
+fn _badal_wide_ground(r: *BadalTd, surface: f64, air: f64, film: f64, light: f64, albedo: f64, emissivity: f64,
+  longwave: f64, latent: f64): i64 {
+    var sum: i64[_BADAL_WIDE_SLOTS];
+    var x: i64[_BADAL_WIDE_SLOTS];
+    var y: i64[_BADAL_WIDE_SLOTS];
+    var n = _BADAL_WIDE_FIRST;
+    while (1 == 1) {
+        _badal_wide_of(&sum, n, 0.0);
+        if (emissivity > 0.0) {
+            _badal_wide_stefan(&sum, n);
+            _badal_wide_times(&sum, n, &sum, 3, 1);
+            _badal_wide_of(&x, n, surface);
+            var k = 0;
+            while (k < 4) { _badal_wide_mul(&sum, n, &x, &sum); k = k + 1; }
+            _badal_wide_of(&x, n, longwave);
+            _badal_wide_add(&sum, n, &sum, &x, 0);
+            _badal_wide_of(&x, n, emissivity);
+            _badal_wide_mul(&sum, n, &x, &sum);
+        }
+        _badal_wide_of(&x, n, film);
+        _badal_wide_of(&y, n, air);
+        _badal_wide_mul(&x, n, &x, &y);
+        _badal_wide_add(&sum, n, &sum, &x, 0);
+        _badal_wide_of(&x, n, 1.0);
+        _badal_wide_of(&y, n, albedo);
+        _badal_wide_add(&x, n, &x, &y, 1);
+        _badal_wide_of(&y, n, light);
+        _badal_wide_mul(&x, n, &y, &x);
+        _badal_wide_add(&sum, n, &sum, &x, 0);
+        _badal_wide_of(&x, n, latent);
+        _badal_wide_add(&sum, n, &sum, &x, 1);
+        if (_badal_wide_sure(&sum, x[0], n) == 1) { return _badal_wide_td(r, &sum, 0); }
         n = _BADAL_WIDE_LAST;
     }
     return 0;

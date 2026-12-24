@@ -1,111 +1,9 @@
-# thermal.tcyr — heat and water between the ground and the air: the crate's tests of thermal.rs.
+# thermal.tcyr — the ground, with ushma: the crate's tests of thermal.rs that need it, and the weather on a grid.
 
 include "tests/library.cyr"
 include "lib/ushma.cyr"
 include "src/thermal.cyr"
 include "tests/check.cyr"
-
-var state_room: f64[4];
-var state: *BadalAtmosphericState = 0;
-
-# The state of a temperature (K), a pressure (Pa) and a humidity (%).
-fn air(t: f64, p: f64, rh: f64): *BadalAtmosphericState {
-    state = &state_room;
-    assert_eq(badal_atmospheric_state_new(state, t, p, rh, 0.0, err), BADAL_ERR_NONE, "the air");
-    return state;
-}
-
-# rust src/thermal.rs: energy_balance_closed, energy_balance_partitioning, energy_balance_dry, energy_balance_moist
-# rust src/thermal.rs: energy_balance_negative_bowen_ratio
-fn balance() {
-    test_group("the surface's energy balance");
-    var b: BadalSurfaceEnergyBalance;
-    badal_surface_energy_balance(&b, 500.0, 0.1, 0.5);
-    same(b.residual, 0.0, "nothing is left over");
-    badal_surface_energy_balance(&b, 500.0, 0.1, 1.0);
-    assert(b.ground_heat_flux == 50.0 && b.sensible_heat_flux == 225.0 && b.latent_heat_flux == 225.0, "shares alike");
-    badal_surface_energy_balance(&b, 500.0, 0.1, 5.0);
-    less(b.latent_heat_flux, b.sensible_heat_flux, "a dry field heats the air");
-    badal_surface_energy_balance(&b, 500.0, 0.1, 0.2);
-    less(b.sensible_heat_flux, b.latent_heat_flux, "a wet one evaporates");
-    badal_surface_energy_balance(&b, 500.0, 0.1, -0.5);
-    assert(b.latent_heat_flux == 900.0 && b.sensible_heat_flux == -450.0 && b.residual == 0.0,
-      "an oasis cools the air");
-    badal_surface_energy_balance(&b, 500.0, 0.1, -1.0);
-    same(b.latent_heat_flux, 450.0, "no such split at -1: all of it evaporates");
-    badal_surface_energy_balance(&b, 500.0, 0.1, F64_POS_INF);
-    assert(b.ground_heat_flux == 50.0 && b.sensible_heat_flux == 450.0 && b.latent_heat_flux == 0.0,
-      "dry sand has nothing to evaporate");
-    same(b.residual, 0.0, "... and nothing is left over");
-    badal_surface_energy_balance(&b, F64_NAN, 0.1, 0.5);
-    is_nan(b.residual, "a NaN is left over from a NaN");
-    badal_surface_energy_balance(&b, F64_POS_INF, 0.1, -0.5);
-    var left: f64 = b.residual;
-    assert_eq(load64(&left), 0x7FF8000000000000, "... and from inf - inf, the same one on every processor");
-}
-
-# FAO-56, eq. 6, in kPa and °C, for 25 °C and half the vapour.
-fn fao(kpa: f64): f64 {
-    var es: f64 = badal_saturation_vapor_pressure(25.0) / 1000.0;
-    var slope: f64 = (es * BADAL_MAGNUS_A * BADAL_MAGNUS_B) / (268.5 * 268.5);
-    var gamma: f64 = 0.000665 * kpa;
-    return (0.408 * slope * 15.0 + gamma * (900.0 / 298.0) * 2.0 * 0.5 * es) / (slope + gamma * 1.68);
-}
-
-var warm: f64[4] = { 5.0, 15.0, 25.0, 35.0 };
-
-# rust src/thermal.rs: penman_monteith_typical, penman_monteith_uses_state_pressure, svp_slope_matches_fao_tetens_form
-# rust src/thermal.rs: penman_monteith_no_radiation, open_water_evaporation_typical, open_water_evaporation_saturated
-fn water() {
-    test_group("evapotranspiration");
-    var low: f64 = badal_penman_monteith_et0(air(298.15, 101325.0, 50.0), 15.0, 0.0, 2.0);
-    var high: f64 = badal_penman_monteith_et0(air(298.15, 81800.0, 50.0), 15.0, 0.0, 2.0);
-    inside(low, 2.0, 12.0, "a summer's day");
-    near(low, fao(101.325), 0.000000000001, "... by FAO-56, eq. 6");
-    near(high, fao(81.8), 0.000000000001, "... and at 1,800 m");
-    assert(high != low, "... where it is another");
-    assert(badal_penman_monteith_et0(air(288.15, 101325.0, 50.0), 0.0, 0.0, 0.0) >= 0.0, "never below 0");
-    is_nan(badal_penman_monteith_et0(air(298.15, 101325.0, 50.0), 15.0, 0.0, F64_NAN), "a wind not known is no calm");
-    is_nan(badal_penman_monteith_et0(air(20.0, 101325.0, 50.0), 15.0, 0.0, F64_NAN), "... in air without vapour");
-    same(badal_penman_monteith_et0(air(20.0, 101325.0, 50.0), 15.0, 0.0, 2.0), 0.0, "... which takes none");
-    var k = 0;
-    while (k < 4) {
-        var t: f64 = warm[k];
-        var bolton: f64 = badal_saturation_vapor_pressure(t) / 1000.0;
-        bolton = (bolton * BADAL_MAGNUS_A * BADAL_MAGNUS_B) / ((t + 243.5) * (t + 243.5));
-        var tetens: f64 = f64_exp((17.27 * t) / (t + 237.3));
-        tetens = (4098.0 * 0.6108 * tetens) / ((t + 237.3) * (t + 237.3));
-        near(bolton / tetens, 1.0, 0.01, "the vapour pressure's slope is within 1 % of FAO-56's");
-        k = k + 1;
-    }
-    inside(badal_open_water_evaporation(air(298.15, 101325.0, 50.0), 3.0), 2.0, 15.0, "open water");
-    same(badal_open_water_evaporation(air(298.15, 101325.0, 100.0), 5.0), 0.0, "... none into saturated air");
-    is_nan(badal_open_water_evaporation(air(298.15, 101325.0, 50.0), F64_NAN), "... in a wind that is not known");
-    same(badal_open_water_evaporation(air(298.15, 101325.0, 50.0), -3.0),
-      badal_open_water_evaporation(air(298.15, 101325.0, 50.0), 0.0), "... one below 0 is calm");
-}
-
-# rust src/thermal.rs: sensible_heat_positive_warm_surface, sensible_heat_negative_cold_surface, sensible_heat_calm_wind
-# rust src/thermal.rs: latent_heat_positive_moist_surface, latent_heat_zero_moisture, latent_heat_flux_vacuum_is_zero
-# rust src/thermal.rs: air_diffusivity_sea_level, atmospheric_htc_windy, atmospheric_htc_calm
-fn fluxes() {
-    test_group("fluxes into the air");
-    less(0.0, badal_sensible_heat_flux(300.0, 288.0, 5.0, 1.225), "a warm surface heats the air");
-    less(badal_sensible_heat_flux(280.0, 288.0, 5.0, 1.225), 0.0, "a cold one cools it");
-    same(badal_sensible_heat_flux(300.0, 288.0, 0.0, 1.225), 0.0, "neither without wind");
-    less(0.0, badal_latent_heat_flux(air(288.15, 101325.0, 50.0), 293.15, 3.0, 1.0), "a wet one evaporates");
-    same(badal_latent_heat_flux(air(288.15, 101325.0, 50.0), 293.15, 3.0, 0.0), 0.0, "a dry one does not");
-    same(badal_latent_heat_flux(air(288.15, 0.0, 50.0), 293.15, 3.0, 1.0), 0.0, "nor one in a vacuum");
-    is_nan(badal_sensible_heat_flux(300.0, 288.0, F64_NAN, 1.225), "a wind that is not known is no calm");
-    is_nan(badal_latent_heat_flux(air(288.15, 101325.0, 50.0), 293.15, F64_NAN, 1.0), "... over a wet surface");
-    is_nan(badal_latent_heat_flux(air(288.15, 101325.0, 100.0), 288.15, F64_NAN, 1.0), "... or under saturated air");
-    is_nan(badal_latent_heat_flux(air(288.15, 101325.0, 100.0), 288.15, 3.0, F64_NAN), "nor is a wetness, there");
-    is_nan(badal_latent_heat_flux(air(288.15, 0.0, 50.0), F64_NAN, 3.0, 1.0), "nor a temperature, in a vacuum");
-    same(badal_sensible_heat_flux(300.0, 288.0, -5.0, 1.225), 0.0, "one below 0 is calm");
-    inside(badal_air_thermal_diffusivity(1.225), 0.00001, 0.00005, "air's diffusivity");
-    same(badal_atmospheric_htc(10.0, 1.0), 43.7, "Jürges at 10 m/s");
-    same(badal_atmospheric_htc(0.0, 1.0), 5.0, "calm air");
-}
 
 # rust src/thermal.rs: ground_heat_flux_rejects_bad_inputs, ground_heat_flux_fourier_value, ground_heat_flux_downward
 # rust src/thermal.rs: radiative_cooling_positive, radiative_cooling_near_equilibrium
@@ -135,13 +33,306 @@ fn ushmas() {
     assert_eq(badal_radiative_cooling(300.0, 250.0, 1.5, &out, err), BADAL_ERR_COMPUTATION, "an emissivity over 1");
 }
 
+# The ground of these tests: concrete, whose top is a grid's left end, over a bottom that lets nothing through.
+var grid_room: i64[16];
+var grid: *UsGrid1D = &grid_room;
+var concrete_room: i64[7];
+var concrete: *UsMaterial = &concrete_room;
+var air_room: i64[4];
+var air: *BadalAtmosphericState = &air_room;
+const NODES = 21;
+
+# Makes it, to a depth (m) and at one temperature (K).
+fn ground(depth: f64, kelvin: f64): i64 {
+    var top: UsBoundaryCondition;
+    var bottom: UsBoundaryCondition;
+    var m, refused = us_material_preset(US_MATERIAL_CONCRETE, concrete);
+    us_boundary_convective(&top, 10.0, kelvin, concrete.conductivity);
+    us_boundary_insulated(&bottom);
+    var diffusivity: f64 = concrete.conductivity / (concrete.density * concrete.specific_heat);
+    var made, why = us_grid1d_new(grid, NODES, depth, diffusivity, kelvin, &top, &bottom);
+    return m == Ok && made == Ok;
+}
+# Steps it once under the weather, `dt` seconds. Returns the weather's code.
+fn step(film: f64, light: f64, sky: f64, latent: f64, dt: f64): i64 {
+    var e = badal_ground_weather(grid, air, film, light, 0.35, 0.9, sky, latent, err);
+    var stepped, why = us_grid1d_step_crank_nicolson(grid, dt);
+    if (stepped == Err) { return 100 + why; }
+    return e;
+}
+# What the surface gets at a temperature (W/m²), with its T⁴ as it is.
+fn balance(t: f64, film: f64, light: f64, sky: f64, latent: f64): f64 {
+    var out4: f64 = 0.9 * BADAL_STEFAN_BOLTZMANN * t * t * t * t;
+    return 0.65 * light + 0.9 * sky - out4 + film * (air.temperature_k - t) - latent;
+}
+# Where that is 0, by bisection.
+fn settled(film: f64, light: f64, sky: f64, latent: f64): f64 {
+    var low: f64 = 100.0;
+    var high: f64 = 500.0;
+    var k = 0;
+    while (k < 80) {
+        var mid: f64 = 0.5 * (low + high);
+        if (balance(mid, film, light, sky, latent) > 0.0) { low = mid; } else { high = mid; }
+        k = k + 1;
+    }
+    return low;
+}
+# Steps 0.1 m of it until nothing changes, and says how far that is from the balance (K).
+fn steady(film: f64, light: f64, sky: f64, latent: f64): f64 {
+    assert(ground(0.1, 288.15) == 1, "a grid");
+    var bad = 0;
+    var k = 0;
+    while (k < 3000) {
+        if (step(film, light, sky, latent, 600.0) != 0) { bad = bad + 1; }
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "3,000 steps of ten minutes");
+    near(us_grid1d_node(grid, NODES - 1), us_grid1d_node(grid, 0), 0.000000001, "it is as warm at the bottom");
+    return f64_abs(us_grid1d_node(grid, 0) - settled(film, light, sky, latent));
+}
+
+fn weather() {
+    test_group("the weather on a grid");
+    badal_atmospheric_state_new(air, 293.15, 101325.0, 50.0, 0.0, 0);
+    var end: *UsBoundaryCondition = us_grid1d_left(grid);
+    assert(ground(1.0, 300.0) == 1, "a grid");
+    us_grid1d_set_node(grid, 0, 310.0);
+    assert_eq(badal_ground_weather(grid, air, 12.0, 800.0, 0.35, 0.9, 340.0, 50.0, err), BADAL_ERR_NONE, "a sunny day");
+    near(end.h, 12.0 + 3.6 * BADAL_STEFAN_BOLTZMANN * 29791000.0, 0.00000000001, "h = f + 4 ε σ T³");
+    near(end.h * (end.t_fluid - 310.0), balance(310.0, 12.0, 800.0, 340.0, 50.0), 0.0000000001,
+      "the end takes what the surface gets at its temperature");
+    var down: f64 = end.h * (end.t_fluid - 309.9) - balance(309.9, 12.0, 800.0, 340.0, 50.0);
+    near(down, 0.000294, 0.000001, "... and next to it but for 6 ε σ T² 0.1² and less");
+    var h: f64 = end.h;
+    var t: f64 = end.t_fluid;
+    badal_ground_weather(grid, air, 12.0, -3.0, 0.35, 0.9, 340.0, 50.0, err);
+    down = end.t_fluid;
+    badal_ground_weather(grid, air, 12.0, 0.0, 0.35, 0.9, 340.0, 50.0, err);
+    same(end.t_fluid, down, "a light below 0 is none");
+    same(end.h, h, "... and the film is the same");
+    less(end.t_fluid, t, "... without which it is colder");
+    badal_ground_weather(grid, air, 12.0, 0.0, 0.35, 0.9, 340.0, -50.0, err);
+    less(down, end.t_fluid, "dew warms");
+    badal_ground_weather(grid, air, 12.0, 0.0, 0.0, 0.0, 340.0, 0.0, err);
+    assert(end.h == 12.0 && end.t_fluid == 293.15, "a surface that takes no radiation has the wind alone");
+    badal_ground_weather(grid, air, 0.0, 1000.0, 1.0, 1.0, 0.0, 0.0, err);
+    near(end.t_fluid, 232.5, 0.0000000001, "a black body in the cold without any light: 3/4 of its temperature");
+    var emitted: f64 = badal_longwave_emission(1.0, 310.0);
+    badal_ground_weather(grid, air, 0.0, 0.0, 0.0, 1.0, emitted, 0.0, err);
+    near(end.t_fluid, 310.0, 0.0000000000002, "... and under a sky as warm its own");
+    badal_ground_weather(grid, air, 8.0, 0.0, 0.0, 0.0, 0.0, 8.0 * air.temperature_k, err);
+    same(end.t_fluid, 0.0, "an evaporation that takes all of it leaves 0 K");
+    badal_ground_weather(grid, air, 8.0, -3.0, 0.35, 0.0, 0.0, 8.0 * air.temperature_k, err);
+    same(end.t_fluid, 0.0, "... and a light below 0 is none there, too");
+}
+
+# Rows whose evaporation takes all but 2^-287, 2^-213, 2^-115, 2^-105 and 2^-58 of the rest, in bits: the air, the film,
+# the light, the albedo, the emissivity, the long-wave, the evaporation and the surface, and MPFR's T_fluid.
+var takes: i64[45] = {
+    0x406D985DA60BE1E4, 0x319382F82F152275, 0x3D04204AD0FCDBF6, 0x3C8C27849F70B9DA, 0x3FE7D42A33B3CB1F,
+    0x35F31110DB064054, 0x4083A4F023B1955F, 0x407096A3BB002002, 0xAE7C5B74B6B2799E,
+    0x4072278D42DC6C04, 0x404153A948E5CBF4, 0x3D787753C62077FE, 0x3C9F1D674EF3FC40, 0x3FEF24C540BB9059,
+    0x36C9B1AD2A36D038, 0x40C4E41E9CB4F15D, 0x406F0CDE2B917FB2, 0xB32627B946B76482,
+    0x407162AF665BEF68, 0x4043F9B0E349336B, 0x3D2D7DDD61BBED4D, 0x0000000000000000, 0x3FF0000000000000,
+    0x0000000000000000, 0x40C71DE6489BD60F, 0x406FE9F9F441657F, 0x393988C94C467FD6,
+    0x4071CFA6C4BF516A, 0x4038F6C3B6059490, 0x3D7197AD83AE4AAC, 0x0000000000000000, 0x3FECAB883DBCAAB2,
+    0x0000000000000000, 0x40C088AF1E7D3CB9, 0x40732D9ACDDFD7A9, 0x39DD546381EDA404,
+    0x407275C308B7F357, 0x3FF5817F5A153699, 0x0000000000000000, 0x0000000000000000, 0x3FE465BE0C622F98,
+    0x0000000000000000, 0x409697FBBA949125, 0x407399EC4A4C5EA3, 0xBCD0AA2E9793015E,
+};
+
+fn spent() {
+    test_group("evaporation that takes nearly all");
+    ground(1.0, 300.0);
+    var end: *UsBoundaryCondition = us_grid1d_left(grid);
+    var k = 0;
+    while (k < 5) {
+        var row = &takes + 72 * k;
+        air.temperature_k = load64(row);
+        us_grid1d_set_node(grid, 0, load64(row + 56));
+        var e = badal_ground_weather(grid, air, load64(row + 8), load64(row + 16), load64(row + 24), load64(row + 32),
+          load64(row + 40), load64(row + 48), err);
+        assert_eq(e, BADAL_ERR_NONE, "weather");
+        same(end.t_fluid, load64(row + 64), "... and what is left of it");
+        k = k + 1;
+    }
+    air.temperature_k = 293.15;
+}
+
+fn untouched() {
+    test_group("what the weather leaves alone");
+    var was: i64[16];
+    var nodes: i64[NODES];
+    var end: *UsBoundaryCondition = us_grid1d_left(grid);
+    ground(1.0, 300.0);
+    us_boundary_convective(us_grid1d_right(grid), 7.0, 285.0, 2.5);
+    memcpy(&was, grid, sizeof(UsGrid1D));
+    memcpy(&nodes, slice_ptr(grid.nodes), 8 * NODES);
+    assert_eq(badal_ground_weather(grid, air, 12.0, 800.0, 0.35, 0.9, 340.0, 50.0, err), BADAL_ERR_NONE, "weather");
+    assert(end.h != 10.0 && end.t_fluid != 300.0, "two numbers of the left end are new");
+    end.h = 10.0;
+    end.t_fluid = 300.0;
+    assert_eq(memeq(&was, grid, sizeof(UsGrid1D)), 1, "... its k, the right end and the rest are what they were");
+    assert_eq(memeq(&nodes, slice_ptr(grid.nodes), 8 * NODES), 1, "... and the nodes");
+}
+
+# Asks for a weather that is refused with a code and a text, and leaves the grid as it was.
+fn refused(code, film: f64, light: f64, albedo: f64, emissivity: f64, sky: f64, latent: f64, why: cstring): i64 {
+    var was: i64[16];
+    memcpy(&was, grid, sizeof(UsGrid1D));
+    var first: f64 = us_grid1d_node(grid, 0);
+    assert_eq(badal_ground_weather(grid, air, film, light, albedo, emissivity, sky, latent, err), code, why);
+    var kept = memeq(&was, grid, sizeof(UsGrid1D));
+    assert(kept == 1 && load64(&first) == vec_get(grid.nodes, 0), "... the grid as it was");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... it is written");
+    return reads(why, "... with the reason");
+}
+
+fn refusals() {
+    test_group("weather that is refused");
+    ground(1.0, 300.0);
+    var inf: f64 = F64_POS_INF;
+    var bad = BADAL_ERR_INVALID_PARAMETER;
+    refused(bad, -0.1, 0.0, 0.3, 0.9, 300.0, 0.0,
+      "invalid parameter: film -0.1 W/(m² K) must be finite and non-negative");
+    refused(bad, F64_NAN, 0.0, 0.3, 0.9, 300.0, 0.0,
+      "invalid parameter: film NaN W/(m² K) must be finite and non-negative");
+    refused(bad, inf, 0.0, 0.3, 0.9, 300.0, 0.0,
+      "invalid parameter: film inf W/(m² K) must be finite and non-negative");
+    refused(bad, 5.0, 0.0, 0.3, 0.9, -80.0, 0.0,
+      "invalid parameter: longwave -80 W/m² must be finite and non-negative");
+    refused(bad, 5.0, 0.0, 0.3, 0.9, inf, 0.0, "invalid parameter: longwave inf W/m² must be finite and non-negative");
+    refused(bad, 5.0, 0.0, 0.3, 0.9, F64_NAN, 0.0,
+      "invalid parameter: longwave NaN W/m² must be finite and non-negative");
+    refused(bad, 5.0, 0.0, 1.1, 0.9, 300.0, 0.0, "invalid parameter: albedo 1.1 and emissivity 0.9 must be in [0, 1]");
+    refused(bad, 5.0, 0.0, F64_NAN, 0.9, 300.0, 0.0,
+      "invalid parameter: albedo NaN and emissivity 0.9 must be in [0, 1]");
+    refused(bad, 5.0, 0.0, 0.3, -0.1, 300.0, 0.0,
+      "invalid parameter: albedo 0.3 and emissivity -0.1 must be in [0, 1]");
+    refused(bad, 5.0, 0.0, 0.3, F64_NAN, 300.0, 0.0,
+      "invalid parameter: albedo 0.3 and emissivity NaN must be in [0, 1]");
+    refused(bad, 5.0, F64_NAN, 0.3, 0.9, 300.0, 0.0,
+      "invalid parameter: shortwave NaN and latent heat 0 W/m² must be finite");
+    refused(bad, 5.0, -inf, 0.3, 0.9, 300.0, 0.0,
+      "invalid parameter: shortwave -inf and latent heat 0 W/m² must be finite");
+    refused(bad, 5.0, 0.0, 0.3, 0.9, 300.0, inf,
+      "invalid parameter: shortwave 0 and latent heat inf W/m² must be finite");
+    refused(BADAL_ERR_COMPUTATION, 0.0, 500.0, 0.3, 0.0, 300.0, 0.0,
+      "computation error: no heat passes a surface without film and emissivity");
+    var huge: f64 = _gcr_cr_pow2(1000);
+    var least: f64 = _gcr_cr_pow2(-1000);
+    bad = BADAL_ERR_COMPUTATION;
+    assert_eq(badal_ground_weather(grid, air, least, huge, 0.3, 0.0, 0.0, 0.0, err), bad, "a T_fluid past an f64");
+    bad = BADAL_ERR_INVALID_PARAMETER;
+    var end: *UsBoundaryCondition = us_grid1d_left(grid);
+    assert(end.h == 10.0 && end.t_fluid == 300.0, "... the grid as it was");
+    us_grid1d_set_node(grid, 0, 0.0);
+    refused(BADAL_ERR_INVALID_TEMPERATURE, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0,
+      "invalid temperature: 0 K is not a finite temperature above absolute zero");
+    us_grid1d_set_node(grid, 0, F64_NAN);
+    refused(BADAL_ERR_INVALID_TEMPERATURE, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0,
+      "invalid temperature: NaN K is not a finite temperature above absolute zero");
+    us_grid1d_set_node(grid, 0, 300.0);
+    air.temperature_k = -inf;
+    refused(BADAL_ERR_INVALID_TEMPERATURE, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0,
+      "invalid temperature: -inf K is not a finite temperature above absolute zero");
+    air.temperature_k = 293.15;
+    us_boundary_fixed(end, 280.0);
+    refused(bad, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0, "invalid parameter: the grid's left end is not convective");
+    us_boundary_insulated(end);
+    refused(bad, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0, "invalid parameter: the grid's left end is not convective");
+    us_boundary_convective(end, 10.0, 300.0, 1.7);
+    var nodes = grid.nodes;
+    var none: i64[3];
+    memset(&none, 0, 24);
+    grid.nodes = &none;
+    assert_eq(badal_ground_weather(grid, air, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0, err), bad, "a grid without nodes");
+    grid.nodes = 0;
+    assert_eq(badal_ground_weather(grid, air, 5.0, 0.0, 0.3, 0.9, 300.0, 0.0, 0), bad, "... or without a list of them");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "it is written");
+    reads("invalid parameter: the ground's grid has no nodes", "... with the reason");
+    assert(end.h == 10.0 && end.t_fluid == 300.0, "... the end as it was");
+    grid.nodes = nodes;
+}
+
+fn steps() {
+    test_group("the ground under the weather, step by step");
+    less(steady(12.0, 0.0, 340.0, 0.0), 0.000000001, "a night settles where ε L - ε σ T⁴ + f (T_air - T) is 0");
+    less(steady(5.8, 900.0, 340.0, 120.0), 0.000000001, "... a day where the whole balance is");
+    less(steady(0.0, 300.0, 250.0, 0.0), 0.000000001, "... and radiation alone settles it, too");
+    var clear: f64 = badal_atmospheric_longwave(badal_sky_emissivity(air, 0.0), air.temperature_k);
+    steady(8.8, 0.0, clear, 0.0);
+    inside(us_grid1d_node(grid, 0), air.temperature_k - 10.0, air.temperature_k - 1.0,
+      "under a clear night's sky the ground is colder than the air");
+    var cloudy: f64 = badal_atmospheric_longwave(badal_sky_emissivity(air, 1.0), air.temperature_k);
+    var t: f64 = us_grid1d_node(grid, 0);
+    steady(8.8, 0.0, cloudy, 0.0);
+    inside(us_grid1d_node(grid, 0), t, air.temperature_k, "... and less so under clouds");
+    less(300.0, day(1), "three days of sun: at two in the afternoon the concrete is warm");
+    less(day(0) + 10.0, day(1), "... by 10 K and more over concrete that has the air alone");
+}
+
+# The surface's temperature (K) at 14 h of the third day at 45° N in June, under the whole weather or the air alone.
+fn day(whole): f64 {
+    ground(1.0, 293.15);
+    var bad = 0;
+    var k = 0;
+    while (k < 6 * 62) {
+        var hour: f64 = f64_from(k % 144) / 6.0;
+        var zenith: f64 = badal_solar_zenith_angle(rad(45.0), badal_solar_declination(172), badal_hour_angle(hour));
+        var light: f64 = badal_clear_sky_irradiance(zenith, BADAL_CLEAR_SKY_TRANSMISSIVITY);
+        var sky: f64 = badal_atmospheric_longwave(badal_sky_emissivity(air, 0.0), air.temperature_k);
+        var e = 0;
+        if (whole == 1) {
+            e = step(8.8, light, sky, 0.0, 600.0);
+        } else {
+            us_boundary_convective(us_grid1d_left(grid), 8.8, air.temperature_k, concrete.conductivity);
+            var stepped, why = us_grid1d_step_crank_nicolson(grid, 600.0);
+            e = stepped == Err;
+        }
+        if (e != 0) { bad = bad + 1; }
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "62 hours of steps");
+    return us_grid1d_node(grid, 0);
+}
+
+# Six hours of sun and wind on wet concrete with nodes of 1 cm, in steps of `dt` seconds, with the evaporation's slope
+# in the film as docs/guides/bridges.md has it. Returns the surface's temperature (K).
+fn wet(dt: f64, count): f64 {
+    ground(0.2, 293.15);
+    var density: f64 = badal_atmospheric_state_density(air);
+    var k = 0;
+    while (k < count) {
+        var skin: f64 = us_grid1d_node(grid, 0);
+        var latent: f64 = badal_latent_heat_flux(air, skin, 5.0, 1.0);
+        var s: f64 = badal_latent_heat_flux(air, skin + 0.5, 5.0, 1.0);
+        s = s - badal_latent_heat_flux(air, skin - 0.5, 5.0, 1.0);
+        var e = step(3.015 * density * 5.0 + s, 800.0, 340.0, latent + s * (air.temperature_k - skin), dt);
+        if (e != 0) { return F64_NAN; }
+        k = k + 1;
+    }
+    return us_grid1d_node(grid, 0);
+}
+
+fn windy() {
+    test_group("wet ground in a wind");
+    var minutes: f64 = wet(60.0, 360);
+    inside(minutes, 285.0, 310.0, "in steps of a minute");
+    near(wet(600.0, 36), minutes, 0.05, "... and of ten, which swing without the evaporation's slope");
+    near(wet(3600.0, 6), minutes, 0.5, "... and of an hour");
+}
+
 fn main(): i64 {
     begin();
     var live = fl_live_count();
-    balance();
-    water();
-    fluxes();
     ushmas();
+    weather();
+    spent();
+    untouched();
+    refusals();
+    steps();
+    windy();
     return finish(live);
 }
 

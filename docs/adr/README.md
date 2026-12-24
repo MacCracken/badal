@@ -26,3 +26,4 @@ Decisions about badal — what we chose, the context, and the consequences we ac
 | [003](003-accuracy-over-parity.md) | Accuracy wins over parity with the crate, and each conflict is written down |
 | [004](004-triple-double-evaluation.md) | Evaluate in triple-double and round once |
 | [005](005-hisab-as-the-math-layer.md) | hisab is the math layer, and its f64 solvers wait for more precision |
+| [006](006-bridges.md) | Bridges: plain numbers in the core, a bundle where a partner's record changes |

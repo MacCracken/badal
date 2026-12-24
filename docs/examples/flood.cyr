@@ -1,0 +1,48 @@
+# flood.cyr — a cloudburst on a slope: badal's rain on pravash's shallow water, over ground that falls 2 cm a metre.
+#
+#   cyrius build docs/examples/flood.cyr build/flood && ./build/flood
+#
+# It prints flood.expected.
+
+include "dist/badal.cyr"
+include "lib/pravash.cyr"
+include "dist/badal-fluids.cyr"
+
+const LONG = 62;                                                     # cells down the slope, 1 m each, the wall included
+const WIDE = 5;
+
+# Half an hour of 120 mm/h falls at once, and runs for ten seconds.
+fn main(): i64 {
+    alloc_init();
+    var rain: f64[310];                                              # mm/h
+    var ground: f64[310];                                            # m
+    var i = 0;
+    while (i < LONG * WIDE) {
+        rain[i] = 120.0;
+        ground[i] = 0.02 * f64_from(LONG - 1 - i / WIDE);            # it falls 2 cm a metre
+        i = i + 1;
+    }
+    var water: PvShallowWater;
+    if (badal_flood_from_rainfall(&water, WIDE, LONG, 1.0, &rain, 310, 0.5, 0) != BADAL_ERR_NONE) { return 1; }
+    if (badal_flood_ground(&water, &ground, 310, 0.03, 0) != BADAL_ERR_NONE) { return 1; }
+    var s = 0;
+    while (s < 100) {                                                # ten seconds
+        var stepped, why = water.step(0.1);
+        if (stepped == Err) { return 1; }
+        s = s + 1;
+    }
+    var fast: f64 = water.vy.at(31 * WIDE + 2);
+    var top: f64 = 1000.0 * water.depth_at(2, 1);
+    var foot: f64 = 1000.0 * water.depth_at(2, LONG - 2);
+    fmt_float(load64(&fast), 2);
+    println(" m/s half way down");
+    fmt_float(load64(&top), 0);
+    println(" mm at the top");
+    fmt_float(load64(&foot), 0);
+    println(" mm at the foot");
+    PvShallowWater_drop(&water);
+    return 0;
+}
+
+var exit_code = main();
+sys_exit_group(exit_code);

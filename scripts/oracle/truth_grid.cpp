@@ -225,3 +225,84 @@ void register_grid() {
     thermal();
     coupling();
 }
+
+// Ground under pravash's shallow water. Registered last, so that the rows that the others draw stay what they were.
+void register_flood() {
+    // The new height of the ground, the level and the old height, and Manning's n: the new level, and what pravash is told.
+    auto laid = [](const double *a) {
+        if (!(a[3] >= 0) || std::isinf(a[3]) || !std::isfinite(a[0])) return Answer::fail(6);
+        Precision exact(std::max<mpfr_prec_t>(BITS, 3000));           // a sum of three f64s without error, which may be 0
+        bool dry = a[1] <= a[2];                                      // at its ground or below, both at one infinity among them
+        R depth = dry ? R(0) : R(a[1]) - R(a[2]);
+        return Answer().f(R(a[0]) + depth).f(R(a[0])).f(R(a[3])).f(K().g).n(1);
+    };
+    Arg height{'u', -10, 3000, {0, 0.5, 100}};
+    add("badal_flood_ground", {height, {'u', -10, 3000, {0, 0.06, 100.1, INF, -INF}}, {'u', -10, 3000, {0, 100, INF, -INF}},
+        {'u', 0, 0.2, {0.03, 0, -1, NaN, INF}}}, laid);
+    // A little water on the ground, and levels whose exact sum is half way between two f64s, or next to it, or 0.
+    add_drawn("badal_flood_ground_half_way", [](std::mt19937_64 &rng, double *a) {
+        auto unit = [&] { return std::generate_canonical<double, 53>(rng); };
+        auto sign = [&] { return rng() % 2 ? 1.0 : -1.0; };
+        int small = -(int)(rng() % 60);
+        a[3] = 0.03;
+        a[2] = sign() * std::ldexp(1 + unit(), (int)(rng() % 12) + (rng() % 3 ? small : 0));
+        a[1] = a[2] + std::ldexp(1 + unit(), -(int)(rng() % 20));
+        a[0] = sign() * std::ldexp(1 + unit(), (int)(rng() % 13));
+        if (rng() % 2) return;
+        double x = std::ldexp(1 + unit(), (int)(rng() % 12)), half = (std::nextafter(x, INFINITY) - x) / 2;
+        a[0] = sign() * x, a[1] = half, a[2] = rng() % 3 ? sign() * std::ldexp(half, -(int)(1 + rng() % 200)) : 0;
+        if (rng() % 4 == 0) a[1] = std::fabs(a[0]) + (rng() % 2 ? half * 2 : 0), a[0] = -std::fabs(a[0]);
+        if (rng() % 4 == 0) std::swap(a[0], a[1]);
+    }, laid);
+}
+
+// ── the ground under the weather ────────────────────────────────────────────────────────────────────────────────────
+// The weather on the end of ushma's grid, one step of Newton's method for the surface's balance Q(T) = 0: h = -Q'(T0), and T0 + Q(T0)/h, as one
+// quotient, whose sum may cancel to nothing. The arguments: the air's temperature, the film, the light, the albedo, the emissivity, the long-wave
+// radiation, the evaporation and the surface's temperature.
+static Answer ground_weather(const double *a) {
+    auto some = [](double x) { return std::isfinite(x) && x > 0; };
+    auto share = [](double x) { return x >= 0 && x <= 1; };
+    if (!some(a[0]) || !some(a[7])) return Answer::fail(1);
+    if (!(a[1] >= 0) || std::isinf(a[1]) || !(a[5] >= 0) || std::isinf(a[5]) || !share(a[3]) || !share(a[4])) return Answer::fail(6);
+    if (!std::isfinite(a[2]) || !std::isfinite(a[6])) return Answer::fail(6);
+    Precision exact(std::max<mpfr_prec_t>(BITS, 3000));
+    R t(a[7]), black = R(a[4]) * K().sigma, film(a[1]);
+    R h = film + R(4) * black * t * t * t;
+    if (h == R(0)) return Answer::fail(5);
+    R balance = max(R(a[2]), R(0)) * (R(1) - R(a[3])) + R(a[4]) * R(a[5]) - black * t * t * t * t - film * (t - R(a[0])) - R(a[6]);
+    return Answer().f(h).f((t * h + balance) / h);
+}
+
+void register_ground() {
+    Arg kelvin{'u', 230, 340, {298.15, 273.15, 288.15, 300}};
+    add("badal_ground_weather", {{'u', 230, 330, {298.15, 273.15, 288.15, 300}}, {'u', -0.5, 80, {0, 2.8, 5.7, 10, NaN, INF}}, {'u', -5, 1200, {0, 1000, -INF}},
+        {'u', -0.02, 1.02, {0.1, 0, 1, 0.35}}, {'u', -0.02, 1.02, {0.95, 0, 1}}, {'u', -5, 500, {0, 300, 400}}, {'u', -100, 900, {0, 3000, 1e4, INF}},
+        kelvin}, ground_weather);
+    // An evaporation that takes all of the rest but 2^-53 to 2^-265 of it: the f64 above what the surface and the air give, and then the others, each an
+    // f64 of its own size that makes good what is still left, until one of them is left out.
+    add_drawn("badal_ground_weather_spent", [](std::mt19937_64 &g, double *a) {
+        auto unit = [&] { return std::generate_canonical<double, 53>(g); };
+        auto down = [](const R &x) { return mpfr_get_d(x.v, MPFR_RNDD); };
+        auto up = [](const R &x) { return mpfr_get_d(x.v, MPFR_RNDU); };
+        Precision more(3000);
+        int depth = g() % 6;
+        bool level = g() % 8 == 0;                                    // exactly nothing is left, for which no σ may be in it
+        double e = level || (depth < 4 && g() % 4 == 0) ? 0 : g() % 3 ? 0.5 + 0.5 * unit() : 1, t = 230 + 100 * unit(), air = 230 + 100 * unit();
+        double film = depth > 3 && !level ? 0 : 1 + 40 * unit(), light = 0, albedo = 0, sky = 0;
+        if (level) film = 1 + g() % 99, air = 200 + g() % 100;
+        R rest = R(3) * R(e) * K().sigma * R(t) * R(t) * R(t) * R(t) + R(film) * R(air);
+        double latent = up(rest);
+        rest = R(latent) - rest;
+        if (!level && depth > 0) light = up(rest), rest = R(light) - rest;                                                // too much, by this
+        if (!level && depth > 1) albedo = up(rest / R(light)), rest = R(light) * R(albedo) - rest;                        // too little again
+        if (!level && depth > 2 && e > 0) sky = down(rest / R(e)), rest = rest - R(e) * R(sky);
+        if (!level && depth > 3 && e > 0) film = down(rest / R(air));
+        if (g() % 16 == 0) latent = std::nextafter(latent, INFINITY);
+        if (light == 0 && g() % 2) light = -1.0 - (double)(g() % 9), albedo = 0.35;                             // below 0, and so none
+        double off = 1 + std::ldexp(g() % 2 ? 1 : -1, -(int)(1 + g() % 52));                       // the last of them a part of itself off
+        if (!level && g() % 2) (depth == 1 ? light : depth == 2 ? albedo : depth == 3 ? sky : film) *= off;
+        double all[8] = {air, film, light, albedo, e, sky, latent, t};
+        std::memcpy(a, all, sizeof all);
+    }, ground_weather, 10);                                           // σ to 2,560 bits takes milliseconds
+}

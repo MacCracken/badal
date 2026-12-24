@@ -98,6 +98,36 @@ fn badal_specific_humidity(vapor_pressure: f64, total_pressure: f64): f64 {
     return _badal_td_round(&r);
 }
 
+# The density of the air with its vapour (kg/m³): (P - e (1 - R/Rv))/(R T), the ideal gas law for the dry air's share of
+# the pressure and for the vapour's, e = RH/100 e_s, with e_s as badal_saturation_vapor_pressure has it, R = 287.05287
+# and Rv = 461.5 J/(kg K). Without vapour it is badal_atmospheric_state_density, which takes the air for dry; moist air
+# is lighter: at 35 °C and 1013.25 hPa saturated air has 1.1214 kg/m³, and dry air 1.1455. pavan's functions "in air"
+# take this one. With badal_virtual_temperature the density comes out some 1 part in 100,000 less in that air, for its
+# 0.608 is Rv/R - 1 = 0.6077 rounded, and the 0.622 in the specific humidity is rounded too.
+#
+# Air whose vapour is all of its pressure has the vapour's density. A NaN for more vapour than pressure, which no air
+# has. For a state that badal_atmospheric_state_new did not check: +∞ at 0 K, or a NaN without a pressure, and a NaN for
+# a temperature, a pressure or a humidity below 0.
+#must_use
+fn badal_atmospheric_state_moist_density(state: *BadalAtmosphericState): f64 {
+    if ((state.temperature_k >= 0.0 && state.humidity_percent >= 0.0) == 0) { return F64_NAN; }
+    if (state.temperature_k == 0.0 && state.pressure_pa > 0.0) { return F64_POS_INF; }
+    var e: BadalTd;
+    var r: BadalTd;
+    _badal_celsius_td(&e, state.temperature_k);
+    _badal_saturation_td(&e, &e);
+    _badal_td_mul_d(&e, &e, state.humidity_percent);
+    _badal_td_div_d(&e, &e, 100.0);
+    if (_badal_td_gt_d(&e, state.pressure_pa) == 1) { return F64_NAN; }
+    _badal_td_rsub_d(&r, BADAL_R_VAPOR, &_BADAL_TD_R_AIR);                   # 461.5 is an f64
+    _badal_td_mul(&e, &e, &r);
+    _badal_td_div_d(&e, &e, BADAL_R_VAPOR);
+    _badal_td_rsub_d(&e, state.pressure_pa, &e);
+    _badal_td_mul_d(&r, &_BADAL_TD_R_AIR, state.temperature_k);
+    _badal_td_div(&e, &e, &r);
+    return _badal_td_round(&e);
+}
+
 # The heat index (°C) by the National Weather Service's procedure, worked in °F: the temperature itself up to 40 °F;
 # Steadman's simple formula, averaged with the temperature, while that is below 80 °F; then Rothfusz's regression, less
 # an adjustment for a humidity under 13 % from 80 to 112 °F, or more by one over 85 % from 80 to 87 °F.

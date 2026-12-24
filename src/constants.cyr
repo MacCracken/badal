@@ -43,6 +43,9 @@ const BADAL_SOLAR_CONSTANT = 1361.0;
 const BADAL_STEFAN_BOLTZMANN = 0.000000056703744191844294;
 # The Earth's mean albedo.
 const BADAL_EARTH_ALBEDO = 0.3;
+# The luminous efficacy of daylight, the sun and the sky together, for all kinds of cloud (lm/W). Treado & Kusuda
+# (1981), NBS Technical Note 1148, eq. 5.
+const BADAL_DAYLIGHT_EFFICACY = 110.0;
 # A clear sky's transmissivity.
 const BADAL_CLEAR_SKY_TRANSMISSIVITY = 0.75;
 # The atmosphere's mean longwave emissivity.
@@ -51,6 +54,13 @@ const BADAL_ATMOSPHERIC_EMISSIVITY = 0.75;
 const BADAL_LATENT_HEAT_VAPORIZATION = 2450000.0;
 # The psychrometric constant at 100 kPa (Pa/K). FAO-56, eq. 8.
 const BADAL_PSYCHROMETRIC_GAMMA = 66.5;
+
+# The Boltzmann constant k (1e-29 J/K). Exact since the SI of 2019.
+const _BADAL_SI_K = 1380649;
+# The Planck constant h (1e-42 J s). Exact since the SI of 2019.
+const _BADAL_SI_H = 662607015;
+# The speed of light c (m/s). Exact by the metre's definition.
+const _BADAL_SI_C = 299792458;
 
 # How fast the temperature falls with height in the troposphere (K/m). ICAO Doc 7488.
 var _BADAL_TD_LAPSE_RATE: f64[3] = {
@@ -307,6 +317,25 @@ var _BADAL_TD_SUTHERLAND: f64[9] = {
     0x3EF1FE5A3885AD7E, 0x3B9F77D4F8C045AB, 0xB822FB9AC08B2004,    # 0.00001716
     0x4071126666666666, 0x3D1999999999999A, 0xB9B999999999999A,    # 273.15
     0x405B99999999999A, 0xBCF999999999999A, 0x399999999999999A,    # 110.4
+};
+
+# The Sun at a date, in whole numbers of 1e-8 of a degree and of an au, D days after J2000.0, Julian date 2451545: the
+# mean anomaly g = 357.529 + 0.98560028 D, the mean longitude q = 280.459 + 0.98564736 D, the longitude q + 1.915 sin g
+# + 0.020 sin 2g, the distance 1.00014 - 0.01671 cos g - 0.00014 cos 2g, the obliquity 23.439 - 0.00000036 D, and a
+# turn. U.S. Naval Observatory, Computing Approximate Solar Coordinates.
+var _BADAL_TD_SOLAR: f64[36] = {
+    0x4220A613EB400000, 0x0000000000000000, 0x0000000000000000,    # 35752900000.0
+    0x41977FA070000000, 0x0000000000000000, 0x0000000000000000,    # 98560028.0
+    0x421A1EA9E3800000, 0x0000000000000000, 0x0000000000000000,    # 28045900000.0
+    0x41977FEA00000000, 0x0000000000000000, 0x0000000000000000,    # 98564736.0
+    0x41A6D41DC0000000, 0x0000000000000000, 0x0000000000000000,    # 191500000.0
+    0x413E848000000000, 0x0000000000000000, 0x0000000000000000,    # 2000000.0
+    0x4197D85EC0000000, 0x0000000000000000, 0x0000000000000000,    # 100014000.0
+    0xC1397F5800000000, 0x0000000000000000, 0x0000000000000000,    # -1671000.0
+    0xC0CB580000000000, 0x0000000000000000, 0x0000000000000000,    # -14000.0
+    0x41E176A26C000000, 0x0000000000000000, 0x0000000000000000,    # 2343900000.0
+    0xC042000000000000, 0x0000000000000000, 0x0000000000000000,    # -36.0
+    0x4220C388D0000000, 0x0000000000000000, 0x0000000000000000,    # 36000000000.0
 };
 
 # Gauss and Legendre's rule of 20 points on [-1, 1]: a node above 0 and its weight, ten times.

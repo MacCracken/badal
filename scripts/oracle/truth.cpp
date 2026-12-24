@@ -11,6 +11,12 @@ void register_air();
 void register_lift();
 void register_sun();
 void register_grid();
+void register_moist_air();
+void register_flood();
+void register_ground();
+void register_sky();
+void register_life();
+void register_sun_by_date();
 
 // The truth that a function has already, for one that is documented as the same, or that puts the results of several in one record.
 static const Function &of(const std::string &name) {
@@ -110,6 +116,10 @@ static void register_ties() {
     tie("badal_sensible_heat_flux", 0, 0, 0, 1);
     tie("badal_radiative_cooling", 0, 0, 0, 1);
     tie("badal_ground_heat_flux", 0, 0, 0, 1);
+    tie("badal_ground_weather", 1, 0, 6, 1);                                                                 // the evaporation, by the film,
+    tie("badal_ground_weather", 1, 0, 6, 5);                                                                 // by the long-wave radiation
+    tie("badal_ground_weather", 1, 0, 6, 7);                                                                 // and by the surface's temperature
+    tie("badal_sky_emissivity", 0, 1, 0, 2);                                                                 // as black as a sky can be
     tie("badal_k_index", 0, 0, 2, 3);
     tie("badal_total_totals", 0, 0, 2, 0);
     tie("badal_lifted_index", 0, 0, 0, 1);
@@ -122,6 +132,8 @@ static void register_ties() {
     tie("badal_density_altitude", 0, 11000, 0, 1);
     tie("badal_cloud_base_altitude", 0, 0, 0, 1);
     tie("badal_sea_land_breeze", 0, 0, 0, 1);
+    tie("badal_flood_ground", 0, 0, 0, 1);
+    tie("badal_flood_ground", 0, 0, 2, 1);
 }
 
 int main(int argc, char **argv) {
@@ -133,6 +145,12 @@ int main(int argc, char **argv) {
     register_grid();
     register_small();
     register_rest();
+    register_moist_air();                                             // new ones from here on: a function's rows are drawn by its place
+    register_flood();
+    register_ground();
+    register_sky();
+    register_life();
+    register_sun_by_date();
     register_ties();
     return harness(argc, argv);
 }

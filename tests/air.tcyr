@@ -110,6 +110,60 @@ fn vapour() {
     is_nan(badal_specific_humidity(100000.0, 37799.0), "... and past it there is none");
 }
 
+# The density of a state's air with its vapour.
+fn moist(t: f64, p: f64, rh: f64): f64 {
+    var s: BadalAtmosphericState;
+    s.temperature_k = t;
+    s.pressure_pa = p;
+    s.humidity_percent = rh;
+    s.altitude_m = 0.0;
+    return badal_atmospheric_state_moist_density(&s);
+}
+
+fn moist_air() {
+    test_group("the density of moist air");
+    var s: BadalAtmosphericState;
+    badal_atmospheric_state_new(&s, 308.15, 101325.0, 100.0, 0.0, 0);
+    var rho: f64 = badal_atmospheric_state_moist_density(&s);
+    same(rho, 1.1214293925066847, "saturated air at 35 °C");
+    near(badal_atmospheric_state_density(&s), 1.14549, 0.00001, "... is lighter than its state's density, dry air's");
+    # Dalton's two gases, each at its own pressure
+    var e: f64 = badal_saturation_vapor_pressure(35.0);
+    near(e, 5631.16, 0.01, "... its vapour has 56 hPa");
+    near(rho, (101325.0 - e) / (BADAL_R_AIR * 308.15) + e / (BADAL_R_VAPOR * 308.15), 0.0000000000001,
+      "... and it is as dense as its dry air and its vapour together");
+    var dry_as: f64 = badal_virtual_temperature(308.15, badal_specific_humidity(e, 101325.0));
+    inside(rho / badal_air_density(101325.0, dry_as) - 1.0, 0.0000097, 0.0000098,
+      "the virtual temperature's rounded 0.608 makes it 1 part in 100,000 less");
+    same(moist(288.15, 101325.0, 50.0), 1.221106306309478, "half saturated at 15 °C");
+    less(moist(303.15, 101325.0, 80.0), moist(303.15, 101325.0, 40.0), "the more vapour, the lighter");
+    var k = 0;
+    var off = 0;
+    while (k < 200) {
+        var t: f64 = 20.0 + 1.7 * f64_from(k);
+        var p: f64 = 300.0 + 541.3 * f64_from(k);
+        if ((moist(t, p, 0.0) == badal_air_density(p, t)) == 0) { off = off + 1; }
+        k = k + 1;
+    }
+    assert_eq(off, 0, "without vapour it is the dry density, to the bit");
+    same(moist(25.0, 101325.0, 100.0), badal_air_density(101325.0, 25.0), "... as below the vapour formula's pole");
+    same(moist(288.15, 0.0, 0.0), 0.0, "no air has none");
+    is_nan(moist(288.15, 0.0, 50.0), "vapour without a pressure is no air");
+    is_nan(moist(308.15, 5631.1589775, 100.0), "nor is more vapour than pressure");
+    near(moist(308.15, 5631.1589776, 100.0), 5631.1589776 / (BADAL_R_VAPOR * 308.15), 0.000000000001,
+      "a pressure that is all vapour's has the vapour's density");
+    same(moist(0.0, 101325.0, 50.0), F64_POS_INF, "unchecked states: without end at 0 K");
+    same(moist(-0.0, 101325.0, 50.0), F64_POS_INF, "... at -0 too");
+    same(moist(0.0, F64_POS_INF, 50.0), F64_POS_INF, "... under any pressure");
+    is_nan(moist(0.0, 0.0, 50.0), "... but none without a pressure");
+    is_nan(moist(-10.0, 101325.0, 50.0), "... nor below 0 K");
+    is_nan(moist(288.15, -5.0, 0.0), "... nor for a negative pressure");
+    is_nan(moist(288.15, 101325.0, -1.0), "... or humidity");
+    is_nan(moist(F64_NAN, 101325.0, 50.0), "a NaN temperature");
+    is_nan(moist(288.15, F64_NAN, 50.0), "a NaN pressure");
+    is_nan(moist(288.15, 101325.0, F64_NAN), "a NaN humidity");
+}
+
 # rust src/moisture.rs: dew_point_reasonable, dew_point_100_percent_equals_temp, dew_point_zero_humidity_returns_none
 # rust src/moisture.rs: dew_point_negative_humidity_returns_none, dew_point_over_100_returns_none
 # rust src/moisture.rs: dew_point_nan_humidity_returns_none, dew_point_reference_value
@@ -355,6 +409,7 @@ fn main(): i64 {
     buys_ballot();
     altimeters();
     vapour();
+    moist_air();
     dew_points();
     heat();
     wet_bulbs();

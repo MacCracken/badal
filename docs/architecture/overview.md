@@ -17,30 +17,36 @@ src
 ├── atmosphere.cyr     — 7-layer ISA / US76 to 84.852 km, BadalAtmosphericState (validated, also when read),
 │                        standard density, pressure/density altitude (exact inverses), geopotential ↔ geometric
 ├── pressure.cyr       — barometric formula, PGF, geostrophic wind (speed and vector), MSLP reduction, QNH (ICAO)
-├── moisture.cyr       — saturation VP (Bolton), dew point, mixing ratio, humidity, heat index (NWS), wet bulb (Stull; ASHRAE)
+├── moisture.cyr       — saturation VP (Bolton), dew point, mixing ratio, humidity, moist air's density, heat index (NWS), wet bulb (Stull; ASHRAE)
 ├── wind.cyr           — Coriolis (IERS Ω), wind chill, Beaufort (WMO), thermal wind, wind vector, direction, log profile
 ├── precipitation.cyr  — rain rate, 7 precip types (warm-layer wet bulb), WMO intensity, snow SLR, freezing level
 ├── cloud.cyr          — 10 cloud types, cloud base, LCL (Espy rule; exact)
+├── condition.cyr      — the weather in a word: thunder, what falls, fog, or the sky by eighths
 ├── adiabat.cyr        — the pseudo-adiabat as a Taylor series
 ├── stability.cyr      — lapse rates, symmetric neutral band, parcel ascent, sounding CAPE/CIN, LI, K-index, TT, N²
 ├── radiation.cyr      — solar geometry, irradiance, Kasten-Czeplak clouds, longwave, net radiation, DTR, day length,
-│                        FAO-56 R_a, daily clear-sky insolation, air mass
+│                        FAO-56 R_a, daily clear-sky insolation, air mass, the sky's emissivity
+├── surface.cyr        — surface energy balance, FAO-56 ET₀, open water, turbulent heat fluxes
+├── sun.cyr            — the sun at a Julian date (USNO), its place in the sky over a place, its light on level ground
 ├── mesoscale.cyr      — sea/land breeze, katabatic/anabatic, valley wind, UHI heuristic, canyon SVF
 ├── severe.cyr         — SCP, STP, DCP (SPC; the DCP single-CAPE and full), BRN, EHI, threat level
-├── bridge.cyr         — primitive-value bridges for pavan, goonj (ISO 9613-1 absorption), prakash, vanaspati
+├── bridge.cyr         — primitive-value bridges for pavan, goonj (ISO 9613-1 absorption), prakash, vanaspati, bhava
 ├── soorat.cyr         — render grids, seeded cloud-cover and turbulence fields
-├── thermal.cyr        — surface energy balance, FAO-56 ET₀, heat fluxes, with ushma's materials (dist/badal-thermo.cyr)
-└── coupling.cyr       — pravash vertical-slice convection and horizontal-plane forcing, floods (dist/badal-fluids.cyr)
+├── thermal.cyr        — the weather on ushma's grid of the ground, heat into ushma's materials, radiative cooling (dist/badal-thermo.cyr)
+└── coupling.cyr       — pravash vertical-slice convection and horizontal-plane forcing, floods and their ground (dist/badal-fluids.cyr)
 ```
 
 ## Data Flow
 
 ```
-altitude ──> atmosphere ──> T, P, ρ ──> BadalAtmosphericState ──> moisture / stability / thermal
+altitude ──> atmosphere ──> T, P, ρ ──> BadalAtmosphericState ──> moisture / stability / surface
 T, RH ──> moisture ──> Td, Tw, HI ──> cloud (base, LCL) ──> precipitation (type, rate, intensity)
-lat, day, hour ──> radiation ──> irradiance, net radiation ──> mesoscale / thermal
+lat, day, hour ──> radiation ──> irradiance, net radiation ──> mesoscale / surface
+date, lat, lon ──> sun ──> zenith, azimuth, irradiance
+irradiance, sky emissivity, wind, state ──> thermal ──> ushma UsGrid1D
 CAPE, shear, SRH, LCL ──> severe ──> SCP, STP, DCP ──> threat level
-badal state ──> bridge ──> pavan / goonj / prakash / vanaspati primitives
+badal state ──> bridge ──> pavan / goonj / prakash / vanaspati / bhava primitives
+clouds, rain, visibility, thunder ──> condition ──> BADAL_WEATHER_*
 badal state ──> coupling ──> pravash PvFluidGrid / PvShallowWater ──> wind fields, flood depth
 badal fields ──> soorat ──> render-ready grids
 ```
@@ -48,8 +54,8 @@ badal fields ──> soorat ──> render-ready grids
 ## How a function computes
 
 f64s come in, the formula runs in triple-double, and one rounding at the end gives the f64 ([ADR 004](../adr/004-triple-double-evaluation.md)).
-A decision compares the exact value with its limit. The render grids round once to f32 in the same way. Three functions work a sum that cancels
-past a triple-double again in wide.cyr.
+A decision compares the exact value with its limit. The render grids round once to f32 in the same way. Four functions work a sum that cancels
+past a triple-double again in wide.cyr, and the sun's direction is worked again there on the meridian and the horizon.
 
 - **Atmosphere** — piecewise-linear temperature per layer; hydrostatic pressure from the layers' base pressures, kept as triple-doubles.
   Pressure and density altitude invert the layer formulas in closed form (density is monotone in altitude in every layer).
@@ -71,7 +77,8 @@ See [math.md](math.md) for every formula, coefficient, and source.
 | Every f64 and f32 against the exact value; the same bits on aarch64 and Windows | `scripts/oracle/truth.sh`: MPFR draws the arguments, the library answers, MPFR judges |
 | The same, without MPFR | `tests/truth.tcyr`, which replays `tests/golden/truth.tsv` |
 | Arguments of any size and kind end, and give one digest on every target | `tests/bits.tcyr` |
-| The crate's tests, benches and example | `tests/*.tcyr`, `tests/speed.bcyr`, `docs/examples/`; the list is held by `scripts/rust_tests.py` |
+| The crate's tests, benches and example | `tests/*.tcyr`, `tests/speed.bcyr`, `docs/examples/basic.cyr`; the list is held by `scripts/rust_tests.py` |
+| The examples print what is beside them, on three targets | `scripts/gates.sh`, `docs/examples/*.expected` |
 | The same bits with subnormals flushed to zero | `tests/flush.tcyr`, on the golden rows |
 | Damaged JSON and memory that runs out | `tests/json.fcyr`, under poisoned memory and bounds checks, and `tests/records.tcyr` |
 | The crate's side of each conflict | `scripts/oracle/conflicts.py` |
@@ -81,11 +88,14 @@ See [math.md](math.md) for every formula, coefficient, and source.
 ## Consumers
 
 - **kiran/joshua** — game weather, environmental effects
-- **bhava 1.5** — planetary conditions → personality modulation
-- **pavan** — atmospheric state feeds aerodynamics
+- **bhava** — nine numbers of the surroundings → energy, stress and mood
+- **pavan** — the air's density and the wind, as plain numbers
 - **goonj** — temperature, humidity → speed of sound, air absorption
 - **prakash** — Rayleigh scale, direct/diffuse split
-- **vanaspati** — growing conditions, frost risk
+- **vanaspati** (`dist/vanaspati-weather.cyr`) — the state's air in vanaspati's units, a day's net radiation
+- **khanij** (`dist/khanij-weather.cyr`) — the state of the air
+
+[The bridges guide](../guides/bridges.md) has a recipe for each, and [ADR 006](../adr/006-bridges.md) the rules.
 
 ## Dependency Stack
 
@@ -93,5 +103,5 @@ See [math.md](math.md) for every formula, coefficient, and source.
   ([ADR 005](../adr/005-hisab-as-the-math-layer.md), [upstream gaps](../development/upstream-gaps.md))
 - **ganita**, in Cyrius's stdlib — the kernels under the triple-double arithmetic
 - **pravash** (`dist/badal-fluids.cyr`) — grid Navier-Stokes and shallow water
-- **ushma** (`dist/badal-thermo.cyr`) — its materials, and its checks of a conduction's and a radiation's arguments; the values are badal's own
+- **ushma** (`dist/badal-thermo.cyr`) — its 1-D grid, its materials, and its checks of a conduction's and a radiation's arguments; the values are badal's own
 - **sakshi**, in the stdlib (`-D BADAL_LOGGING`) — events

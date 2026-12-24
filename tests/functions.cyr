@@ -293,6 +293,13 @@ fn w_growing(a, out): i64 {
 }
 fn w_frost(a, out): i64 { return put(out, 0, badal_frost_risk(load64(a), whole(a + 8))); }
 
+fn w_sky(a, out): i64 {
+    var s: BadalAtmosphericState;
+    var e = state_of(&s, a);
+    if (e != 0) { return e; }
+    return put(out, 0, badal_sky_emissivity(&s, load64(a + 24)));
+}
+
 fn add_sun() {
     add("badal_solar_zenith_angle", &badal_solar_zenith_angle, 3);
     add("badal_solar_zenith_angle_overhead", &badal_solar_zenith_angle, 3);
@@ -477,6 +484,42 @@ fn w_ground(a, out): i64 {
 }
 fn w_cooling(a, out): i64 { return badal_radiative_cooling(load64(a), load64(a + 8), load64(a + 16), out, 0); }
 
+# The weather on a grid of the ground: 900 for one that it changed more of than the two numbers, or at all on a refusal.
+var ground_grid: i64[16];
+var ground_nodes: i64[3];
+var ground_vec: i64[3];                                  # the nodes as a vec: where they are, how many, and room for
+fn w_ground_weather(a, out): i64 {
+    var s: BadalAtmosphericState;
+    var was: i64[19];
+    var g: *UsGrid1D = &ground_grid;
+    var left: *UsBoundaryCondition = us_grid1d_left(g);
+    ground_vec[0] = &ground_nodes;
+    ground_vec[1] = 3;
+    ground_vec[2] = 3;
+    g.nodes = &ground_vec;
+    g.dx = 0.05;
+    g.alpha = 0.0000008;
+    us_boundary_convective(left, 10.0, 290.0, 1.7);
+    us_boundary_convective(us_grid1d_right(g), 5.0, 285.0, 1.7);
+    ground_nodes[0] = load64(a + 56);
+    ground_nodes[1] = 0x4072000000000000;
+    ground_nodes[2] = 0x4072000000000000;
+    memcpy(&was, g, 128);
+    memcpy(&was + 128, &ground_nodes, 24);
+    var e = badal_atmospheric_state_new(&s, load64(a), 101325.0, 50.0, 0.0, 0);
+    if (e != 0) { return e; }
+    e = badal_ground_weather(g, &s, load64(a + 8), load64(a + 16), load64(a + 24), load64(a + 32), load64(a + 40),
+      load64(a + 48), 0);
+    if (e == 0) {
+        put(out, 0, left.h);
+        put(out, 1, left.t_fluid);
+        left.h = 10.0;
+        left.t_fluid = 290.0;
+    }
+    if (memeq(&was, g, 128) == 0 || memeq(&was + 128, &ground_nodes, 24) == 0) { return 900; }
+    return e;
+}
+
 fn w_grid_config(a, out): i64 {
     var s: BadalAtmosphericState;
     var c: BadalAtmoFlowConfig;
@@ -624,6 +667,42 @@ fn w_rainfall(a, out): i64 {
     return e;
 }
 
+# Ground under water, on 3 by 3 cells: the first three arguments are the new height, the level and the old height of the
+# middle one, which is asked for, and the others have their own.
+fn w_ground_under(a, out): i64 {
+    var w: PvShallowWater;
+    var ground: f64[9];
+    rain_of(&ground, a);
+    var t, v = PvShallowWater_new(3, 3, 100.0, 0.0, &w);
+    if (t == Err) { return 100 + v; }
+    store64(w.height.data + 32, load64(a + 8));
+    store64(w.ground.data + 32, load64(a + 16));
+    var e = badal_flood_ground(&w, &ground, 9, load64(a + 24), 0);
+    if (e == 0) {
+        store64(out, load64(w.height.data + 32));
+        store64(out + 8, load64(w.ground.data + 32));
+        store64(out + 16, load64(w.manning_n.data + 32));
+        put(out, 3, w.gravity);
+        store64(out + 32, w.use_riemann);
+    }
+    PvShallowWater_drop(&w);
+    return e;
+}
+fn w_moist_density(a, out): i64 {
+    var s: BadalAtmosphericState;
+    memcpy(&s, a, 24);                                   # unchecked: the function has an answer for any state
+    s.altitude_m = 0.0;
+    return put(out, 0, badal_atmospheric_state_moist_density(&s));
+}
+
+fn add_flood() {
+    add("badal_flood_ground", &w_ground_under, 0);
+    add("badal_flood_ground_half_way", &w_ground_under, 0);
+    add("badal_atmospheric_state_moist_density", &w_moist_density, 0);
+    add("badal_moist_density_near_vapour", &w_moist_density, 0);
+    return 0;
+}
+
 fn add_grid() {
     add("_badal_noise_td", &w_noise, 0);
     add("badal_cloud_coverage_map_from_noise", &w_coverage, 0);
@@ -655,12 +734,61 @@ fn add_grid() {
     return 0;
 }
 
-# Fills the table.
+# Its precipitation is a whole number, and its thunder any f64, of which all but 0 are thunder.
+fn w_weather(a, out): i64 {
+    var thunder: f64 = load64(a + 24);
+    store64(out, badal_weather_condition(load64(a), whole(a + 8), load64(a + 16), thunder != 0.0));
+    return 0;
+}
+
+fn add_life() {
+    add("badal_weather_condition", &w_weather, 0);
+    add("badal_irradiance_to_illuminance", &badal_irradiance_to_illuminance, 1);
+    return 0;
+}
+
+# ── the sun by date and place ───────────────────────────────────────────────────────────────────────────────────────
+
+fn w_sun_at(a, out): i64 {
+    var declination, equation, distance = badal_sun_at(load64(a));
+    put(out, 0, declination);
+    put(out, 1, equation);
+    return put(out, 2, distance);
+}
+fn w_sun_position(a, out): i64 {
+    var zenith, azimuth = badal_sun_position(load64(a), load64(a + 8), load64(a + 16));
+    put(out, 0, zenith);
+    return put(out, 1, azimuth);
+}
+
+fn add_sun_by_date() {
+    add("badal_sun_at", &w_sun_at, 0);
+    add("badal_sun_at_crossing", &w_sun_at, 0);
+    add("badal_sun_position", &w_sun_position, 0);
+    add("badal_sun_position_meridian", &w_sun_position, 0);
+    add("badal_sun_position_overhead", &w_sun_position, 0);
+    add("badal_sun_irradiance", &badal_sun_irradiance, 4);
+    add("badal_sun_irradiance_horizon", &badal_sun_irradiance, 4);
+    return 0;
+}
+
+fn add_ground() {
+    add("badal_sky_emissivity", &w_sky, 0);
+    add("badal_ground_weather", &w_ground_weather, 0);
+    add("badal_ground_weather_spent", &w_ground_weather, 0);
+    return 0;
+}
+
+# Fills the table. New ones go last: the numbers that tests/bits.tcyr draws for a function go by its place.
 fn add_all() {
     add_td();
     add_air();
     add_lift();
     add_sun();
     add_grid();
+    add_flood();
+    add_ground();
+    add_life();
+    add_sun_by_date();
     return 0;
 }

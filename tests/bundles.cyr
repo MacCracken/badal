@@ -23,6 +23,11 @@ fn main(): i64 {
     var state: BadalAtmosphericState;
     if (badal_atmospheric_state_new(&state, 298.15, 101325.0, 50.0, 0.0, 0) != BADAL_ERR_NONE) { return 1; }
     show("reference evapotranspiration ", badal_penman_monteith_et0(&state, 15.0, 0.0, 2.0));
+    var soil: UsMaterial;
+    var known, unknown = us_material_preset(US_MATERIAL_CONCRETE, &soil);
+    var into: f64 = 0.0;
+    if (known == Err || badal_ground_heat_flux(300.0, 285.0, 0.5, &soil, &into, 0) != BADAL_ERR_NONE) { return 4; }
+    show("the heat into concrete ", into);
     var room: PvFluidGrid[1];
     var grid: *PvFluidGrid = &room;
     var answer, refusal = PvFluidGrid_new(8, 8, 1000.0, grid);

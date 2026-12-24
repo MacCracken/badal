@@ -119,7 +119,8 @@ fn badal_solar_zenith_angle(latitude_rad: f64, declination_rad: f64, hour_angle_
     return _badal_td_round(&part);
 }
 
-# The sun's declination (rad) on a day of the year: -23.44° cos(360°/365 (day + 10)). Good to about 1°.
+# The sun's declination (rad) on a day of the year: -23.44° cos(360°/365 (day + 10)). Mostly within 1°, and at most 1.5°
+# off in 1950 to 2050. badal_sun_at has it for a date, good to about 1'.
 #must_use
 fn badal_solar_declination(day_of_year): f64 {
     var a: BadalTd;
@@ -202,8 +203,9 @@ fn _badal_sunrise_hours(rise: *BadalTd, rest: *BadalTd, latitude_rad: f64, decli
     return 0;
 }
 
-# The length of the day (h) for a latitude and a declination (rad): 0 in the polar night, 24 under the midnight sun. A
-# NaN where either is past a pole.
+# The length of the day (h) for a latitude and a declination (rad), which badal_sun_at has for a date: 0 in the polar
+# night, 24 under the midnight sun. A NaN where either is past a pole. It is the time that the sun's centre is above a
+# horizon without refraction.
 #must_use
 fn badal_day_length(latitude_rad: f64, declination_rad: f64): f64 {
     if (_badal_past_pole(latitude_rad) == 1 || _badal_past_pole(declination_rad) == 1) { return F64_NAN; }
@@ -215,7 +217,9 @@ fn badal_day_length(latitude_rad: f64, declination_rad: f64): f64 {
 }
 
 # The solar times (h) of sunrise and sunset: `var up, down = …`. (12, 12) in the polar night, (0, 24) under the
-# midnight sun, and two NaNs where the latitude or the declination (rad) is past a pole.
+# midnight sun, and two NaNs where the latitude or the declination (rad) is past a pole. badal_sun_at has the
+# declination for a date, and the minutes between solar time and a clock's. They are for the sun's centre on a horizon
+# without refraction.
 #must_use
 fn badal_sunrise_sunset(latitude_rad: f64, declination_rad: f64): (f64, f64) {
     if (_badal_past_pole(latitude_rad) == 1 || _badal_past_pole(declination_rad) == 1) { return (F64_NAN, F64_NAN); }
@@ -268,10 +272,58 @@ fn badal_longwave_emission(emissivity: f64, surface_temp_k: f64): f64 {
     return _badal_td_round(&r);
 }
 
-# The longwave radiation (W/m²) that comes down from air at a temperature (K): ε σ T⁴.
+# The longwave radiation (W/m²) that comes down from air at a temperature (K): ε σ T⁴. badal_sky_emissivity gives the ε
+# of a clear or a cloudy sky.
 #must_use
 fn badal_atmospheric_longwave(atmospheric_emissivity: f64, air_temp_k: f64): f64 {
     return badal_longwave_emission(atmospheric_emissivity, air_temp_k);
+}
+
+# How much of a black body's heat the sky sends down, 0 to 1: the emissivity that badal_atmospheric_longwave takes,
+# with the air's temperature. It is (1 - 0.84 c) e0 + 0.84 c, for the share c of the sky that is covered, held to [0,
+# 1], and a clear sky's e0 = 1.24 (e/T)^(1/7), T being the state's temperature (K) and e its vapour pressure (hPa),
+# RH/100 of badal_saturation_vapor_pressure. Air without any vapour has an e0 of 0. The result is held to 1, which e0
+# passes in saturated air above some 39 °C. A NaN for a NaN cover. Meant for air near the ground in a nearly standard
+# atmosphere.
+#
+# Brutsaert (1975), as Herrero & Polo (2012), eq. 7, and Flerchinger et al. (2009), table 1, quote him. The clouds are
+# Unsworth & Monteith's (1975), who derived the form for overcast skies.
+#
+# With Bolton's e = RH/100 × 6.112 e^m the seventh root is e^((m + ln(6.112 RH/(100 T)))/7): one logarithm, one
+# exponential.
+#must_use
+fn badal_sky_emissivity(state: *BadalAtmosphericState, cloud_fraction: f64): f64 {
+    var t: f64 = state.temperature_k;
+    var rh: f64 = state.humidity_percent;
+    if (cloud_fraction != cloud_fraction || t != t || rh != rh) { return F64_NAN; }
+    var clear: BadalTd;
+    var c: BadalTd;
+    var w: BadalTd;
+    _badal_td_set(&w, t);
+    _badal_td_sub(&w, &w, &_BADAL_TD_MAGNUS_ZERO_K);
+    _badal_td_set(&clear, 0.0);
+    if (w.h > 0.0 && rh > 0.0) {                         # else the air has no vapour
+        _badal_celsius_td(&w, t);
+        _badal_magnus_td(&clear, &w);
+        _badal_td_mul_d(&w, &_BADAL_TD_E_S0, rh);
+        _badal_td_div_d(&w, &w, 10000.0);
+        _badal_td_div_d(&w, &w, t);
+        _badal_td_ln(&w, &w);
+        _badal_td_add(&clear, &clear, &w);
+        _badal_td_div_d(&clear, &clear, 7.0);
+        _badal_td_exp(&clear, &clear);
+        _badal_td_mul_d(&clear, &clear, 31.0);           # 25 e0
+    }
+    _badal_td_set(&c, cloud_fraction);                   # ((25 - 21 c) 25 e0 + 25 × 21 c)/625
+    _badal_td_clamp(&c, &c, 0.0, 1.0);
+    _badal_td_mul_d(&c, &c, 21.0);
+    _badal_td_rsub_d(&w, 25.0, &c);
+    _badal_td_mul(&clear, &clear, &w);
+    _badal_td_mul_d(&c, &c, 25.0);
+    _badal_td_add(&clear, &clear, &c);
+    _badal_td_div_d(&clear, &clear, 625.0);
+    _badal_td_clamp(&clear, &clear, 0.0, 1.0);
+    return _badal_td_round(&clear);
 }
 
 # The net radiation (W/m²) at a surface: (1 - albedo) × shortwave + longwave down - longwave up. Above 0 the surface

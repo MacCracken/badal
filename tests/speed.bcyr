@@ -1,5 +1,5 @@
-# speed.bcyr — the twins of the crate's criterion benches, with their inputs. docs/benchmarks-rust-v-cyrius.md has the
-# crate's column.
+# speed.bcyr — the twins of the crate's criterion benches, with their inputs, and those of what the crate has not.
+# docs/benchmarks-rust-v-cyrius.md has the crate's column.
 #
 # The functions are called through the table of tests/functions.cyr, which adds what `floor` takes. Read each bench's
 # least window: the others hold what else the machine did.
@@ -155,6 +155,16 @@ fn sky() {
     one("bridge/rayleigh_scale_10km", "badal_altitude_to_rayleigh_scale", 10000.0);
     one("bridge/cloud_cover_radiation_split", "badal_cloud_cover_to_radiation_split", 0.4);
     one("thermal/penman_monteith_et0", "badal_penman_monteith_et0", 298.15, 101325.0, 50.0, 15.0, 0.0, 2.0);
+    one("radiation/sky_emissivity", "badal_sky_emissivity", 293.15, 101325.0, 50.0, 0.3);
+    args[6] = 50.0;
+    args[7] = 300.0;
+    one("thermal/ground_weather", "badal_ground_weather", 293.15, 8.8, 700.0, 0.3, 0.9, 340.0);
+    one("moisture/moist_density", "badal_atmospheric_state_moist_density", 298.15, 101325.0, 60.0);
+    one("condition/weather_condition", "badal_weather_condition", 0.4, 0.0, 20000.0, 0.0);
+    one("bridge/illuminance", "badal_irradiance_to_illuminance", 800.0);
+    one("sun/at", "badal_sun_at", 2460482.375);
+    one("sun/position", "badal_sun_position", 2460482.375, 0.7, 0.1);
+    one("sun/irradiance", "badal_sun_irradiance", 2460482.375, 0.7, 0.1, 0.75);
     return 0;
 }
 
@@ -182,6 +192,12 @@ fn gusts(a, to) {
     return e;
 }
 
+var water_room: PvShallowWater[1];
+var water: *PvShallowWater = 0;
+var hill: f64[4096];
+
+fn bed(a, to) { return badal_flood_ground(water, &hill, 4096, 0.03, 0); }
+
 # rust benches/benchmarks.rs: coupling/apply_coriolis_64x64, soorat/cloud_coverage_noise_64x64
 # rust benches/benchmarks.rs: soorat/wind_turbulence_64x64
 fn fields() {
@@ -198,6 +214,16 @@ fn fields() {
     }
     measure("coupling/apply_coriolis_64x64", -1, &deflect);
     PvFluidGrid_drop(plane);
+    water = &water_room;
+    var held, reason = PvShallowWater_new(64, 64, 10.0, 0.06, water);
+    if (held == Err) { return 1; }
+    i = 0;
+    while (i < 4096) {
+        hill[i] = 0.1 * f64_from(i % 64);
+        i = i + 1;
+    }
+    measure("coupling/flood_ground_64x64", -1, &bed);
+    PvShallowWater_drop(water);
     measure("soorat/cloud_coverage_noise_64x64", -1, &cover);
     calm = &calm_room;
     badal_wind_vector_field_init(calm, 0);

@@ -11,7 +11,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/badal.cyr"]
 ```
 
@@ -22,7 +22,7 @@ modules = ["dist/badal.cyr"]
 |---|---|
 | default | `dist/badal.cyr` |
 | `soorat-compat` | in `dist/badal.cyr` |
-| `thermo` | `dist/badal-thermo.cyr` after the core, and ushma: [the manifest](#with-heat-or-fluids) |
+| `thermo` | Evapotranspiration and the turbulent heat fluxes are in the core since 2.1.0. The rest: `dist/badal-thermo.cyr` after the core, and ushma: [the manifest](#with-heat-or-fluids) |
 | `fluids` | `dist/badal-fluids.cyr` after the core, and pravash: [the manifest](#with-heat-or-fluids) |
 | `logging` | build with `-D BADAL_LOGGING`, add `sakshi` to your stdlib list, and call `badal_log_init()` once |
 
@@ -48,7 +48,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/badal.cyr", "dist/badal-thermo.cyr", "dist/badal-fluids.cyr"]
 
 [deps.ushma]

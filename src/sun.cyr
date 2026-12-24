@@ -1,0 +1,314 @@
+# sun.cyr — where the sun is at a date, and where in the sky it stands over a place, by the U.S. Naval Observatory's
+# "Computing Approximate Solar Coordinates" (https://aa.usno.navy.mil/faq/sun_approx).
+#
+# A date is a Julian date of universal time, which is what a clock shows less its time zone: 2451545.0 is noon at
+# Greenwich on 1 January 2000, and a day later is 1 more. Angles are in radians, latitudes positive north, longitudes
+# positive east.
+
+# How far from J2000.0 a date may be (days): 2,000 years of 365.25 days.
+const _BADAL_SOLAR_DAYS = 730500.0;
+
+# 2^-64: how near to 0 a sum over a place's sky is worked again in _badal_sky_wide. A triple-double is good to some 80
+# bits there.
+const _BADAL_SOLAR_NEAR = 0.0000000000000000000542101086242752217;
+
+# Number k of _BADAL_TD_SOLAR, a whole number of 1e-8 of a degree or of an au: the mean anomaly at J2000.0 and its rate
+# a day (0, 1), the mean longitude's (2, 3), what the ellipse adds to that (4, 5), the distance (6 to 8), the obliquity
+# and its rate (9, 10), and a turn (11).
+#must_use
+fn _badal_solar(k): f64 { return _BADAL_TD_SOLAR[3 * k]; }
+
+# r = number k + rate x, the rate being number k + 1: exactly, for a date's x.
+fn _badal_solar_line(r: *BadalTd, k, x: f64): i64 {
+    _badal_td_prod_dd(r, _badal_solar(k + 1), x);
+    return _badal_td_add_d(r, r, _badal_solar(k));
+}
+
+# The sun at a date: a row of triple-doubles.
+enum _BadalSolar {
+    _BADAL_SOLAR_MEAN = 0;               # the mean longitude q (1e-8 of a degree), exactly
+    _BADAL_SOLAR_CENTRE = 24;            # what the ellipse adds to it, 1.915 sin g + 0.020 sin 2g (1e-8 of a degree)
+    _BADAL_SOLAR_DISTANCE = 48;          # the distance R (au)
+    _BADAL_SOLAR_X = 72;                 # the direction to it: cos L, towards the equinox,
+    _BADAL_SOLAR_Y = 96;                 # cos e sin L, along the equator a quarter turn east of that,
+    _BADAL_SOLAR_Z = 120;                # and sin e sin L, towards the north pole
+    _BADAL_SOLAR_SIN = 144;              # sin L
+    _BADAL_SOLAR_OBLIQUITY = 168;        # cos e
+    _BADAL_SOLAR_SIZE = 24;              # f64s
+}
+
+# Puts the sun at `sun` for a Julian date. Returns 1, or 0 with nothing written for a date that is no number, or is more
+# than _BADAL_SOLAR_DAYS from J2000.0. The turns of an angle are whole and come off exactly, so a date far away has its
+# angles as well as one near by.
+fn _badal_solar_at(sun, jd_ut: f64): i64 {
+    var days: f64 = jd_ut - 2451545.0;                   # exact for a date in the range
+    if ((f64_abs(days) <= _BADAL_SOLAR_DAYS) == 0) { return 0; }
+    var quarter: f64 = 0.25 * _badal_solar(11);
+    var a: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    var part: BadalTd;
+    _badal_solar_line(&a, 0, days);
+    _badal_td_sincos_part(&s, &c, &a, quarter);
+    # sin g (1.915 + 2 × 0.020 cos g) and 1.00014 + 0.00014 - cos g (0.01671 + 2 × 0.00014 cos g)
+    var centre: *BadalTd = _badal_td_at(sun, _BADAL_SOLAR_CENTRE);
+    _badal_td_mul_d(centre, &c, 2.0 * _badal_solar(5));
+    _badal_td_add_d(centre, centre, _badal_solar(4));
+    _badal_td_mul(centre, centre, &s);
+    var distance: *BadalTd = _badal_td_at(sun, _BADAL_SOLAR_DISTANCE);
+    _badal_td_mul_d(distance, &c, 2.0 * _badal_solar(8));
+    _badal_td_add_d(distance, distance, _badal_solar(7));
+    _badal_td_mul(distance, distance, &c);
+    _badal_td_add_d(distance, distance, _badal_solar(6) - _badal_solar(8));
+    _badal_td_div_d(distance, distance, 100000000.0);
+    var mean: *BadalTd = _badal_td_at(sun, _BADAL_SOLAR_MEAN);
+    _badal_solar_line(mean, 2, days);
+    _badal_td_add(&a, mean, centre);
+    _badal_td_sincos_part(sun + _BADAL_SOLAR_SIN, sun + _BADAL_SOLAR_X, &a, quarter);
+    _badal_solar_line(&a, 9, days);
+    _badal_td_sincos_part(&part, sun + _BADAL_SOLAR_OBLIQUITY, &a, quarter);
+    _badal_td_mul(sun + _BADAL_SOLAR_Y, sun + _BADAL_SOLAR_OBLIQUITY, sun + _BADAL_SOLAR_SIN);
+    _badal_td_mul(sun + _BADAL_SOLAR_Z, &part, sun + _BADAL_SOLAR_SIN);
+    return 1;
+}
+
+# The sun at a Julian date of universal time: `var declination, equation, distance = …`, its declination (rad), the
+# equation of time (minutes: what a sundial shows less what a clock does) and its distance (au). Three NaNs for a date
+# that is no number, or more than 730,500 days, 2,000 years, from 2451545.
+#
+# The source says that it is right to about 1' within two centuries of 2000. Beside the sun of jyotish 2.1.0 (VSOP87)
+# its declination was at most 0.3' off in 1950 to 2050, 0.6' in 1800 to 2200 and 8.8' in the years 0 to 4000, and its
+# equation of time 2.5 s, 4.2 s and 61 s. badal_solar_declination, which knows the day of the year alone, was up to 1.5°
+# off in 1950 to 2050.
+#
+# The equation is q - RA = L - RA - (1.915 sin g + 0.020 sin 2g), with L - RA = atan2((1 - cos e) sin L cos L, cos² L +
+# cos e sin² L): two small angles, and no turn to take off. At the date nearest to one of its zeros it is 2^-49 minutes,
+# and the sine of the declination 2^-52, which leave a triple-double some 90 bits.
+#must_use
+fn badal_sun_at(jd_ut: f64): (f64, f64, f64) {
+    var sun: f64[_BADAL_SOLAR_SIZE];
+    if (_badal_solar_at(&sun, jd_ut) == 0) { return (F64_NAN, F64_NAN, F64_NAN); }
+    var x: *BadalTd = _badal_td_at(&sun, _BADAL_SOLAR_X);
+    var y: *BadalTd = _badal_td_at(&sun, _BADAL_SOLAR_Y);
+    var sine: *BadalTd = _badal_td_at(&sun, _BADAL_SOLAR_SIN);
+    var a: BadalTd;
+    var b: BadalTd;
+    var c: BadalTd;
+    _badal_td_mul(&a, x, x);
+    _badal_td_mul(&b, y, y);
+    _badal_td_add(&b, &a, &b);
+    _badal_td_sqrt(&b, &b);
+    var declination: BadalTd;
+    _badal_td_atan2(&declination, &sun + _BADAL_SOLAR_Z, &b);
+    _badal_td_mul(&b, y, sine);
+    _badal_td_add(&b, &a, &b);
+    _badal_td_rsub_d(&a, 1.0, &sun + _BADAL_SOLAR_OBLIQUITY);
+    _badal_td_mul(&a, &a, sine);
+    _badal_td_mul(&a, &a, x);
+    _badal_td_atan2(&a, &a, &b);
+    _badal_td_div(&a, &a, &_BADAL_TD_DEGREE);
+    _badal_td_mul_d(&a, &a, 4.0);                        # a degree is 4 minutes
+    _badal_td_mul_d(&c, &sun + _BADAL_SOLAR_CENTRE, 4.0);
+    _badal_td_div_d(&c, &c, 100000000.0);
+    _badal_td_sub(&a, &a, &c);
+    return (_badal_td_round(&declination), _badal_td_round(&a), _badal_td_round(&sun + _BADAL_SOLAR_DISTANCE));
+}
+
+# ── over a place ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The wide angle a, in 1e-8 of a degree, as radians in r, for the π/2 at `quarter`.
+fn _badal_solar_radians(r, n, a, quarter): i64 {
+    _badal_wide_times(r, n, a, 1, 90000);
+    _badal_wide_times(r, n, r, 1, 100000);
+    return _badal_wide_mul(r, n, r, quarter);
+}
+
+# r = number k of _BADAL_TD_SOLAR + number k + 1 times x, wide.
+fn _badal_solar_wide_line(r, n, k, x): i64 {
+    var y: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_of(&y, n, _badal_solar(k + 1));
+    _badal_wide_mul(r, n, &y, x);
+    _badal_wide_of(&y, n, _badal_solar(k));
+    return _badal_wide_add(r, n, r, &y, 0);
+}
+
+# r = a b + c d, or a b - c d when `less` is 1, all wide.
+fn _badal_solar_wide_pair(r, n, a, b, c, d, less): i64 {
+    var y: i64[_BADAL_WIDE_SLOTS];
+    var z: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_mul(&y, n, a, b);
+    _badal_wide_mul(&z, n, c, d);
+    return _badal_wide_add(r, n, &y, &z, less);
+}
+
+# What _badal_sky works out, from the arguments and in whole numbers of 320 bits, with as many more as the longitude's
+# turns take up. The angles are good to all but the last 10 bits of the largest, and so are the three sums. Where `east`
+# or `up` is still too small for that, it is all done again at the last width.
+fn _badal_sky_wide(east: *BadalTd, north: *BadalTd, up: *BadalTd, jd_ut: f64, latitude_rad: f64,
+  longitude_rad: f64): i64 {
+    var quarter: i64[_BADAL_WIDE_SLOTS];
+    var x: i64[_BADAL_WIDE_SLOTS];
+    var y: i64[_BADAL_WIDE_SLOTS];
+    var z: i64[_BADAL_WIDE_SLOTS];
+    var a: i64[_BADAL_WIDE_SLOTS];
+    var b: i64[_BADAL_WIDE_SLOTS];
+    var c: i64[_BADAL_WIDE_SLOTS];
+    var s: i64[_BADAL_WIDE_SLOTS];
+    var turn: i64[_BADAL_WIDE_SLOTS];
+    var days: f64 = jd_ut - 2451545.0;
+    var noon: f64 = f64_round(days);
+    var top = 14;                                        # an angle of a date is under 2^14 rad
+    if (_badal_wide_exponent(longitude_rad) > top) { top = _badal_wide_exponent(longitude_rad); }
+    var n = (64 * _BADAL_WIDE_FIRST + 63 + top) / 64;
+    while (1 == 1) {
+        _badal_wide_quarter(&quarter, n);
+        _badal_wide_of(&x, n, days);
+        _badal_solar_wide_line(&a, n, 0, &x);
+        _badal_solar_radians(&a, n, &a, &quarter);
+        _badal_wide_sincos(&s, &c, n, &a, &quarter);     # of g
+        _badal_wide_of(&a, n, 2.0 * _badal_solar(5));
+        _badal_wide_mul(&a, n, &a, &c);
+        _badal_wide_of(&b, n, _badal_solar(4));
+        _badal_wide_add(&a, n, &a, &b, 0);
+        _badal_wide_mul(&a, n, &a, &s);
+        _badal_solar_wide_line(&turn, n, 2, &x);
+        _badal_wide_add(&a, n, &a, &turn, 0);
+        _badal_solar_radians(&a, n, &a, &quarter);
+        _badal_wide_sincos(&s, &x, n, &a, &quarter);     # of L
+        _badal_wide_of(&y, n, days);
+        _badal_solar_wide_line(&a, n, 9, &y);
+        _badal_solar_radians(&a, n, &a, &quarter);
+        _badal_wide_sincos(&b, &c, n, &a, &quarter);     # of e
+        _badal_wide_mul(&y, n, &c, &s);
+        _badal_wide_mul(&z, n, &b, &s);
+        _badal_wide_of(&a, n, _badal_solar(11));         # the turn of the sky over the place
+        _badal_wide_of(&b, n, days - noon);
+        _badal_wide_mul(&a, n, &a, &b);
+        _badal_wide_add(&a, n, &a, &turn, 0);
+        _badal_solar_radians(&a, n, &a, &quarter);
+        _badal_wide_of(&b, n, longitude_rad);
+        _badal_wide_add(&a, n, &a, &b, 0);
+        _badal_wide_sincos(&s, &c, n, &a, &quarter);
+        _badal_solar_wide_pair(&a, n, &y, &c, &x, &s, 1);
+        _badal_solar_wide_pair(&turn, n, &x, &c, &y, &s, 0);
+        _badal_wide_of(&b, n, latitude_rad);
+        _badal_wide_sincos(&s, &c, n, &b, &quarter);
+        _badal_solar_wide_pair(&b, n, &z, &c, &turn, &s, 1);
+        _badal_solar_wide_pair(&c, n, &z, &s, &turn, &c, 0);
+        if (_badal_wide_sure(&a, top, n) == 1 && _badal_wide_sure(&c, top, n) == 1) {
+            _badal_wide_td(east, &a, 0);
+            _badal_wide_td(north, &b, 0);
+            return _badal_wide_td(up, &c, 0);
+        }
+        n = _BADAL_WIDE_LAST;
+    }
+    return 0;
+}
+
+# Puts the direction to the sun over a place at `east`, `north` and `up`, the parts of a vector of length 1, and the sun
+# at `sun`. Returns 1, or 0 with nothing written where there is none: no date for _badal_solar_at, a latitude past a
+# pole, or a longitude that is not finite.
+#
+# The sky over a place has turned by θ = 2π frac(JD) + longitude + q, a Julian date beginning at noon, and the sun's
+# hour angle is θ - RA, since the equation of time is q - RA. So with θ no arc tangent stands between a date and the
+# sky:
+#
+#   east = y cos θ - x sin θ   south = x cos θ + y sin θ, turned by the latitude: north = z cos φ - south sin φ
+#                                                                                 up = z sin φ + south cos φ
+#
+# for the sun's x, y and z. In the source's terms they are -cos δ sin h, cos φ sin δ - sin φ cos δ cos h and sin φ sin δ
+# + cos φ cos δ cos h. A part that is near 0, as `east` is on the meridian and `up` on the horizon, is what is left of
+# two terms alike, so where 64 bits of them are gone all three come from _badal_sky_wide.
+fn _badal_sky(sun, east: *BadalTd, north: *BadalTd, up: *BadalTd, jd_ut: f64, latitude_rad: f64,
+  longitude_rad: f64): i64 {
+    if (_badal_past_pole(latitude_rad) == 1 || f64_is_finite(longitude_rad) == 0) { return 0; }
+    if (_badal_solar_at(sun, jd_ut) == 0) { return 0; }
+    var x: *BadalTd = _badal_td_at(sun, _BADAL_SOLAR_X);
+    var y: *BadalTd = _badal_td_at(sun, _BADAL_SOLAR_Y);
+    var z: *BadalTd = _badal_td_at(sun, _BADAL_SOLAR_Z);
+    var days: f64 = jd_ut - 2451545.0;
+    var noon: f64 = f64_round(days);
+    var a: BadalTd;
+    var b: BadalTd;
+    var s: BadalTd;
+    var c: BadalTd;
+    var sine: BadalTd;
+    var cosine: BadalTd;
+    _badal_td_prod_dd(&a, _badal_solar(11), days - noon);
+    _badal_td_add(&a, &a, sun + _BADAL_SOLAR_MEAN);
+    _badal_td_sincos_part(&a, &b, &a, 0.25 * _badal_solar(11));
+    _badal_td_sincos_d(&s, &c, longitude_rad);
+    _badal_td_mul(&sine, &a, &c);
+    _badal_td_mul(&cosine, &b, &s);
+    _badal_td_add(&sine, &sine, &cosine);                # sin θ
+    _badal_td_mul(&cosine, &b, &c);
+    _badal_td_mul(&a, &a, &s);
+    _badal_td_sub(&cosine, &cosine, &a);                 # cos θ
+    _badal_td_mul(east, y, &cosine);
+    _badal_td_mul(&a, x, &sine);
+    _badal_td_sub(east, east, &a);
+    _badal_td_mul(&a, x, &cosine);
+    _badal_td_mul(&b, y, &sine);
+    _badal_td_add(&a, &a, &b);                           # south, along the equator's plane
+    _badal_td_sincos_d(&s, &c, latitude_rad);
+    _badal_td_mul(north, z, &c);
+    _badal_td_mul(&b, &a, &s);
+    _badal_td_sub(north, north, &b);
+    _badal_td_mul(up, z, &s);
+    _badal_td_mul(&b, &a, &c);
+    _badal_td_add(up, up, &b);
+    if (f64_abs(east.h) < _BADAL_SOLAR_NEAR || f64_abs(up.h) < _BADAL_SOLAR_NEAR) {
+        _badal_sky_wide(east, north, up, jd_ut, latitude_rad, longitude_rad);
+    }
+    return 1;
+}
+
+# Where the sun stands in the sky over a place, at a Julian date of universal time: `var zenith, azimuth = …`. The
+# zenith angle (rad) is 0 overhead and π underfoot, past π/2 for a sun that is down; the azimuth (rad) is from north
+# through east, from 0 up to 2π, whose nearest f64 it may be just west of north. They are those of the sun's centre
+# without the air's refraction, which lifts a sun on the horizon by some 34' (the Observatory's "Rise, Set, and Twilight
+# Definitions").
+#
+# The latitude (rad) is positive north, the longitude (rad) positive east, and one past a turn is where it comes round
+# to. Two NaNs for a latitude past a pole, where there is no place, for a longitude that is not finite, and for a date
+# that badal_sun_at has no sun for.
+#must_use
+fn badal_sun_position(jd_ut: f64, latitude_rad: f64, longitude_rad: f64): (f64, f64) {
+    var sun: f64[_BADAL_SOLAR_SIZE];
+    var east: BadalTd;
+    var north: BadalTd;
+    var up: BadalTd;
+    if (_badal_sky(&sun, &east, &north, &up, jd_ut, latitude_rad, longitude_rad) == 0) { return (F64_NAN, F64_NAN); }
+    var azimuth: BadalTd;
+    _badal_td_atan2(&azimuth, &east, &north);
+    if (azimuth.h < 0.0) {
+        _badal_td_add(&azimuth, &azimuth, &_BADAL_TD_PI);
+        _badal_td_add(&azimuth, &azimuth, &_BADAL_TD_PI);
+    }
+    # The sine of the zenith angle is as good for a sun overhead as anywhere, and so the angle is.
+    _badal_td_mul(&east, &east, &east);
+    _badal_td_mul(&north, &north, &north);
+    _badal_td_add(&east, &east, &north);
+    _badal_td_sqrt(&east, &east);
+    _badal_td_atan2(&east, &east, &up);
+    return (_badal_td_round(&east), _badal_td_round(&azimuth));
+}
+
+# The sun's irradiance (W/m²) on level ground under a clear sky, at a Julian date of universal time and a place:
+# badal_clear_sky_irradiance's S τ cos z, over the square of the sun's distance (au). A transmissivity τ of 1 is the
+# sunlight above the air. The latitude and the longitude (rad) are badal_sun_position's, and a NaN stands where that has
+# one. 0 for a sun that is down, whatever the transmissivity, and by day a NaN for one that is a NaN.
+#must_use
+fn badal_sun_irradiance(jd_ut: f64, latitude_rad: f64, longitude_rad: f64, transmissivity: f64): f64 {
+    var sun: f64[_BADAL_SOLAR_SIZE];
+    var east: BadalTd;
+    var north: BadalTd;
+    var up: BadalTd;
+    if (_badal_sky(&sun, &east, &north, &up, jd_ut, latitude_rad, longitude_rad) == 0) { return F64_NAN; }
+    if (up.h <= 0.0) { return 0.0; }
+    _badal_td_mul_d(&up, &up, transmissivity);
+    _badal_td_mul_d(&up, &up, BADAL_SOLAR_CONSTANT);
+    _badal_td_div(&up, &up, &sun + _BADAL_SOLAR_DISTANCE);
+    _badal_td_div(&up, &up, &sun + _BADAL_SOLAR_DISTANCE);
+    return _badal_td_round(&up);
+}

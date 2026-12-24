@@ -111,12 +111,28 @@ fn angles() {
     assert_eq(bad, 0, "sines and cosines are a triple-double's to an f64, and their squares add up to 1 in 2,548 bits");
 }
 
+# σ in 2,560 bits, worked out in Python's whole numbers from Machin's π and the SI's k, h and c.
+fn stefan() {
+    test_group("Stefan and Boltzmann's constant");
+    var n = _BADAL_WIDE_LAST;
+    _badal_wide_stefan(&a, n);
+    assert(a[0] == -24 && a[1] == 0 && a[2] == 0xF38A6D13680BD064 && a[3] == 0x6C6D90AE9665DC40 && a[4]
+      == 0xEE0E4AA4721093C6 && a[5] == 0xB9BAFD2FEE4EE187 && a[39] == 0x847E4E5ABBC03D0C, "to 2,432 bits");
+    _badal_wide_stefan(&b, 5);
+    assert(b[2] == a[2] && b[3] == a[3] && b[4] == a[4] && b[5] == a[5], "... and to 256");
+    var r: BadalTd;
+    _badal_wide_td(&r, &a, 0);
+    _badal_td_sub(&r, &r, &_BADAL_TD_STEFAN_BOLTZMANN);
+    less(f64_abs(r.h), two(-24 - 157), "the triple-double is its first bits");
+}
+
 fn main(): i64 {
     begin();
     var live = fl_live_count();
     numbers();
     sums();
     angles();
+    stefan();
     return finish(live);
 }
 

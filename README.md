@@ -12,18 +12,21 @@ Complete meteorology library in [Cyrius](https://github.com/MacCracken/cyrius): 
 |--------|--------|-------------|
 | `atmosphere` | `badal` | 7-layer ISA / US76 to 84.852 km, `BadalAtmosphericState`, virtual/potential temp, exact pressure/density altitude |
 | `pressure` | `badal` | Barometric formula, PGF, geostrophic wind, MSLP reduction, QNH (ICAO) |
-| `moisture` | `badal` | Saturation VP (Bolton), dew point, humidity, heat index (NWS), wet bulb (Stull; psychrometric) |
+| `moisture` | `badal` | Saturation VP (Bolton), dew point, humidity, the density of moist air, heat index (NWS), wet bulb (Stull; psychrometric) |
 | `cloud` | `badal` | 10 cloud types, cloud base, LCL (rule of thumb and exact) |
+| `condition` | `badal` | The weather in a word: thunderstorm, what falls, fog, or the sky by eighths |
 | `wind` | `badal` | Coriolis, wind chill, Beaufort (WMO), thermal wind, direction, log profile |
 | `stability` | `badal` | Parcel ascent (pseudo-adiabat), sounding CAPE/CIN, lapse rates, lifted/K/TT indices, Brunt-Väisälä |
 | `precipitation` | `badal` | Rain rate, 7 precip types, WMO intensity, snow SLR, freezing level |
-| `radiation` | `badal` | Solar geometry, irradiance, FAO-56 R_a, daily clear-sky insolation, longwave, net radiation, DTR, day length |
+| `radiation` | `badal` | Solar geometry, irradiance, FAO-56 R_a, daily clear-sky insolation, longwave, sky emissivity, net radiation, DTR, day length |
+| `sun` | `badal` | The sun at a date: declination, equation of time, distance; its zenith and azimuth over a place, its light on level ground |
+| `surface` | `badal` | Surface energy balance, FAO-56 ET₀, open-water evaporation, sensible and latent heat |
 | `mesoscale` | `badal` | Sea/land breeze, katabatic/anabatic, valley wind, UHI, canyon |
 | `severe` | `badal` | SCP, STP, DCP (SPC), BRN, EHI, threat level |
-| `bridge` | `badal` | Primitive values for pavan, goonj, prakash and vanaspati |
+| `bridge` | `badal` | Primitive values for pavan, goonj, prakash, vanaspati and bhava |
 | `soorat` | `badal` | Render-ready cloud, wind, precipitation and ISA cross-section grids; seeded cloud-cover and turbulence fields |
-| `thermal` | `badal-thermo` | Surface energy balance, FAO-56 ET₀, heat fluxes, with ushma's materials ([manifest](docs/guides/migration-2.0.md#with-heat-or-fluids)) |
-| `coupling` | `badal-fluids` | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), flood modeling ([manifest](docs/guides/migration-2.0.md#with-heat-or-fluids)) |
+| `thermal` | `badal-thermo` | The weather on ushma's grid of the ground, heat into ushma's materials, radiative cooling ([manifest](docs/guides/migration-2.0.md#with-heat-or-fluids)) |
+| `coupling` | `badal-fluids` | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), floods and the ground under them ([manifest](docs/guides/migration-2.0.md#with-heat-or-fluids)) |
 | `logging` | `badal` | Warnings through sakshi, at the level of `BADAL_LOG`. It takes three things: `-D BADAL_LOGGING`, `sakshi` in your stdlib list, and one call of `badal_log_init()` |
 
 ## Quick Start
@@ -34,7 +37,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/badal.cyr"]
 ```
 
@@ -57,14 +60,16 @@ var status = main();
 sys_exit_group(status);
 ```
 
-[docs/examples/basic.cyr](docs/examples/basic.cyr) is a program to run. Coming from the Rust crate: [migration guide](docs/guides/migration-2.0.md).
+Programs to run: [basic.cyr](docs/examples/basic.cyr), [sun.cyr](docs/examples/sun.cyr), the sun over a place at a date, [ground.cyr](docs/examples/ground.cyr), a road under two days of sun, and
+[flood.cyr](docs/examples/flood.cyr), a cloudburst on a slope. Beside the other AGNOS libraries: [bridges](docs/guides/bridges.md). Coming from the Rust crate:
+[migration guide](docs/guides/migration-2.0.md).
 
 ## Building
 
 ```sh
 cyrius deps                    # fills lib/
-cyrius test                    # 16 suites, 1,705 assertions
-cyrius bench                   # the crate's 54 benches
+cyrius test                    # 18 suites, 2,274 assertions
+cyrius bench                   # 63 benches, 54 of them the crate's
 bash scripts/gates.sh          # everything: the truth on three targets, the suites on five builds, fuzzing; needs g++, MPFR, qemu and wine
 ```
 
@@ -81,9 +86,13 @@ Cyrius 6.7.24, pinned in `cyrius.cyml`.
 ## Consumers
 
 - **kiran/joshua** — game weather, environmental effects
-- **bhava 1.5** — planetary conditions → personality modulation
-- **pavan** — atmospheric state feeds aerodynamics
-- **goonj** — temperature → speed of sound
+- **bhava** — the surroundings → energy, stress and mood
+- **pavan** — the air's density and the wind → aerodynamics
+- **garjan, goonj** — rain, thunder and the air → sound
+- **prakash** — density and cloud cover → light
+- **vanaspati, khanij** — the climate → plants, soil and rock
+
+[A recipe for each](docs/guides/bridges.md).
 
 ## License
 

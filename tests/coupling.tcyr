@@ -348,6 +348,58 @@ fn slopes() {
     assert_eq(badal_apply_pressure_gradient(grid, &pa, 0, 1.0, 1.0, err), BADAL_ERR_NONE, "rows without a cell");
 }
 
+# What pravash's step leaves of a pressure map's push, and of the geostrophic wind put in its place: the low is 10 hPa
+# deep and some 200 km wide, on cells of 50 km at 45° N.
+fn low() {
+    test_group("a low on a level plane");
+    var map: f64[576];
+    var push: PvFluidGrid;
+    var round: PvFluidGrid;
+    var answer, refusal = PvFluidGrid_new(24, 24, 50000.0, &push);
+    answer, refusal = PvFluidGrid_new(24, 24, 50000.0, &round);
+    assert(answer == Ok, "two planes");
+    var i = 0;
+    while (i < 576) {
+        var x: f64 = (f64_from(i % 24) - 11.5) / 4.0;
+        var y: f64 = (f64_from(i / 24) - 11.5) / 4.0;
+        var deep: f64 = 1000.0 * f64_exp(-0.5 * (x * x + y * y));
+        map[i] = 101325.0 - deep;
+        i = i + 1;
+    }
+    var f: f64 = badal_coriolis_parameter(rad(45.0));
+    i = 25;
+    while (i < 550) {
+        if (i % 24 > 0 && i % 24 < 23) {
+            var slope: HVec2d;
+            var wind: HVec2d;
+            hvec2d_set(&slope, (map[i + 1] - map[i - 1]) / 100000.0, (map[i + 24] - map[i - 24]) / 100000.0);
+            badal_geostrophic_wind(&wind, &slope, 1.225, f);
+            put(round.vx.data, i, wind.x);
+            put(round.vy.data, i, wind.y);
+        }
+        i = i + 1;
+    }
+    memcpy(grid, &round, sizeof(PvFluidGrid));
+    var most: f64 = fastest();
+    inside(most, 20.0, 25.0, "the geostrophic wind round it (m/s)");
+    flow.dt = 300.0;
+    badal_horizontal_grid_config(cfg, flow);
+    flow.dt = 1.0;
+    badal_apply_pressure_gradient(&push, &map, 576, 1.225, 300.0, err);
+    memcpy(grid, &push, sizeof(PvFluidGrid));
+    var pushed: f64 = fastest();
+    less(0.5, pushed, "five minutes of its push");
+    answer, refusal = PvFluidGrid_step(&push, cfg);
+    memcpy(grid, &push, sizeof(PvFluidGrid));
+    less(fastest(), 0.05 * pushed, "... of which a step leaves less than a twentieth");
+    i = 0;
+    while (i < 12) { answer, refusal = PvFluidGrid_step(&round, cfg); i = i + 1; }
+    memcpy(grid, &round, sizeof(PvFluidGrid));
+    less(0.95 * most, fastest(), "an hour of steps keeps the wind round it");
+    PvFluidGrid_drop(&push);
+    PvFluidGrid_drop(&round);
+}
+
 var rain: f64[16];
 
 # rust src/coupling.rs: flood_from_rainfall_creates_valid, flood_wrong_size_errors, flood_rejects_bad_duration
@@ -408,6 +460,182 @@ fn floods() {
     memset(&w, 1, sizeof(PvShallowWater));
     badal_flood_from_rainfall(&w, 5, 4, 50.0, &own, 20, -1.0, err);
     assert(w.nx == 0 && w.height.data == 0 && w.height.len == 0, "... nor after a time that is none");
+}
+
+# Ground under a state of 5 by 4 cells, and what the state was before a refusal.
+var heights: f64[20];
+var was: i64[41];                                        # room for a PvShallowWater
+var was_height: f64[20];
+var was_ground: f64[20];
+var was_rough: f64[20];
+
+# Asserts that ground is refused with a code and its reason, and that nothing of the state has changed.
+fn no_ground(w: *PvShallowWater, n, rough: f64, code, why: cstring) {
+    memcpy(&was, w, sizeof(PvShallowWater));
+    memcpy(&was_height, w.height.data, 160);
+    memcpy(&was_ground, w.ground.data, 160);
+    memcpy(&was_rough, w.manning_n.data, 160);
+    assert_eq(badal_flood_ground(w, &heights, n, rough, err), code, "ground that is refused");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... with a reason");
+    reads(why, why);
+    assert(memeq(&was, w, sizeof(PvShallowWater)) == 1 && memeq(&was_height, w.height.data, 160) == 1
+      && memeq(&was_ground, w.ground.data, 160) == 1 && memeq(&was_rough, w.manning_n.data, 160) == 1,
+      "... with the state as it was");
+}
+
+fn grounds() {
+    test_group("ground under a flood");
+    assert_eq(sizeof(PvShallowWater), 328, "the room for a state");
+    var w: PvShallowWater;
+    var i = 0;
+    var own: f64[20];
+    while (i < 20) {                                     # i m of water in cell i, on ground that differs
+        own[i] = f64_from(1000 * i);
+        heights[i] = f64_from(i * i % 13) * 0.25 - 1.0;
+        i = i + 1;
+    }
+    badal_flood_from_rainfall(&w, 5, 4, 50.0, &own, 20, 1.0, err);
+    assert(w.damping == 0.999 && w.use_riemann == 0 && w.gravity == 9.81, "pravash's own settings, before");
+    fill(w.vx.data, 20, 0.25);
+    fill(w.vy.data, 20, -0.5);
+    assert_eq(badal_flood_ground(&w, &heights, 20, 0.03, err), BADAL_ERR_NONE, "ground under it");
+    var odd = 0;
+    i = 0;
+    while (i < 20) {
+        if ((cell(w.height.data, i) == heights[i] + f64_from(i)) == 0) { odd = odd + 1; }
+        if ((cell(w.ground.data, i) == heights[i] && cell(w.manning_n.data, i) == 0.03) == 0) { odd = odd + 1; }
+        if ((cell(w.vx.data, i) == 0.25 && cell(w.vy.data, i) == -0.5) == 0) { odd = odd + 1; }
+        i = i + 1;
+    }
+    assert_eq(odd, 0, "each cell keeps its depth and its speed on its own ground");
+    assert(w.gravity == BADAL_G && w.damping == 1.0 && w.use_riemann == 1, "... with the settings that let it run");
+    assert(w.nx == 5 && w.ny == 4 && w.dx == 50.0 && w.breaking_threshold == 0.5, "... and the others as they were");
+    put(w.height.data, 7, -100.0);
+    heights[3] = 1000.5;
+    heights[7] = 12.5;
+    assert_eq(badal_flood_ground(&w, &heights, 20, 0.0, err), BADAL_ERR_NONE, "other ground, without friction");
+    same(cell(w.height.data, 3), 1003.5, "... lifts the water with it");
+    same(cell(w.height.data, 7), 12.5, "... and a cell that was dry has the level of its ground");
+    same(cell(w.height.data, 0), heights[0], "... at its ground or below");
+    same(cell(w.manning_n.data, 19), 0.0, "... and Manning's n is the new one");
+    put(w.height.data, 5, 1.7);
+    put(w.ground.data, 5, -3.7);
+    heights[5] = 0.4;
+    put(w.height.data, 6, F64_NAN);
+    badal_flood_ground(&w, &heights, 20, 0.03, err);
+    same(cell(w.height.data, 5), 5.8, "a level is rounded once: any two sums of f64s give 5.800000000000001");
+    is_nan(cell(w.height.data, 6), "a level that is a NaN stays one");
+    put(w.height.data, 6, 2.0);
+
+    w.gravity = 9.81;                                    # nothing of the state is what a call would write
+    w.damping = 0.999;
+    w.use_riemann = 0;
+    fill(w.manning_n.data, 20, 0.5);
+    i = 0;
+    while (i < 20) { heights[i] = heights[i] + 1.0; i = i + 1; }
+    var none_of = BADAL_ERR_COMPUTATION;
+    var bad = BADAL_ERR_INVALID_PARAMETER;
+    no_ground(&w, 19, 0.03, none_of, "computation error: the ground has 19 cells and the grid 20");
+    w.height.len = 19;
+    no_ground(&w, 20, 0.03, none_of,
+      "computation error: the state's water and ground have 19 and 20 cells, not nx × ny");
+    w.height.len = 20;
+    w.ground.len = 19;
+    no_ground(&w, 20, 0.03, none_of,
+      "computation error: the state's water and ground have 20 and 19 cells, not nx × ny");
+    w.ground.len = 20;
+    w.manning_n.len = 19;
+    no_ground(&w, 20, 0.03, none_of, "computation error: the state has Manning's n for 19 cells of 20");
+    w.manning_n.len = 20;
+    w.nx = 4;
+    w.ny = 0x4000000000000005;                           # 4 times it is 20 again, past the end of an i64
+    no_ground(&w, 20, 0.03, none_of, "computation error: the ground has 20 cells and the grid -1");
+    w.nx = 5;
+    w.ny = 4;
+    no_ground(&w, 20, -0.03, bad, "invalid parameter: Manning's n -0.03 must be finite and non-negative");
+    no_ground(&w, 20, F64_NAN, bad, "invalid parameter: Manning's n NaN must be finite and non-negative");
+    no_ground(&w, 20, F64_POS_INF, bad, "invalid parameter: Manning's n inf must be finite and non-negative");
+    heights[19] = F64_NAN;
+    no_ground(&w, 20, 0.03, bad, "invalid parameter: the ground's height NaN m of cell 19 is not finite");
+    heights[19] = F64_NEG_INFINITY;
+    no_ground(&w, 20, 0.03, bad, "invalid parameter: the ground's height -inf m of cell 19 is not finite");
+    PvShallowWater_drop(&w);
+}
+
+# So much rain (mm) on `nx` cells of a size (m) down a slope, walled in, and Manning's 0.03.
+var slope_rain: f64[360];
+var slope_ground: f64[360];
+fn hillside(w: *PvShallowWater, mm: f64, nx, dx: f64, slope: f64) {
+    var i = 0;
+    while (i < 3 * nx) {
+        slope_rain[i] = mm;
+        slope_ground[i] = slope * dx * f64_from(nx - 1 - i % nx);
+        i = i + 1;
+    }
+    assert_eq(badal_flood_from_rainfall(w, nx, 3, dx, &slope_rain, 3 * nx, 1.0, err), BADAL_ERR_NONE, "a cloudburst");
+    assert_eq(badal_flood_ground(w, &slope_ground, 3 * nx, 0.03, err), BADAL_ERR_NONE, "... on a slope");
+    return 0;
+}
+
+# Steps it, and returns how fast it runs down half way (m/s).
+fn run_down(w: *PvShallowWater, dt: f64, steps): f64 {
+    var refused = 0;
+    while (steps > 0) {
+        var answer, refusal = w.step(dt);
+        if (answer == Err) { refused = refused + 1; }
+        steps = steps - 1;
+    }
+    assert_eq(refused, 0, "pravash takes every step");
+    return cell(w.vx.data, w.nx + w.nx / 2);
+}
+
+fn runoff() {
+    test_group("water on a slope");
+    var manning: f64 = ganita_f64_pow_cr(0.06, 2.0 / 3.0) * f64_sqrt(0.01) / 0.03;
+    near(manning, 0.5109, 0.0001, "Manning's speed for 60 mm at 1 in 100 and n = 0.03");
+    var w: PvShallowWater;
+    hillside(&w, 60.0, 60, 2.0, 0.01);
+    var volume: f64 = w.interior_volume();
+    near(volume, 58.0 * 4.0 * 0.06, 0.000000000001, "the water inside the walls");
+    var v: f64 = run_down(&w, 0.1, 200);
+    inside(v / manning, 0.91, 0.925, "cells of 2 m, each 2 cm lower: √(5/6) of it after 20 s");
+    near(w.interior_volume(), volume, 0.000000000001, "... and no water is lost or made");
+    less(w.depth_at(1, 1), 0.03, "the top falls dry");
+    less(0.09, w.depth_at(58, 1), "... and the water stands at the foot");
+    PvShallowWater_drop(&w);
+
+    hillside(&w, 60.0, 60, 2.0, 0.01);
+    w.damping = 0.999;
+    w.use_riemann = 0;
+    w.gravity = 9.81;
+    var slow: f64 = run_down(&w, 0.1, 200);
+    inside(slow, 0.05, 0.1, "with pravash's own settings it creeps");
+    less(5.0 * slow, v, "... at less than a fifth");
+    PvShallowWater_drop(&w);
+
+    hillside(&w, 60.0, 120, 0.5, 0.01);
+    inside(run_down(&w, 0.1, 200) / manning, 0.97, 1.0, "cells of half a metre come to within 3 % of Manning");
+    PvShallowWater_drop(&w);
+
+    hillside(&w, 60.0, 20, 2.0, 0.0);
+    same(run_down(&w, 0.1, 20), 0.0, "on level ground it stands");
+    same(w.depth_at(10, 1), 0.06, "... as deep as it fell");
+    assert(w.damping == 1.0 && w.use_riemann == 1, "... free to run");
+    PvShallowWater_drop(&w);
+
+    # What the comment of badal_flood_ground says of thin water and of steep ground, which is pravash's own.
+    hillside(&w, 10.0, 20, 10.0, 0.05);
+    v = run_down(&w, 0.1, 300);
+    near(v / (ganita_f64_pow_cr(0.01, 2.0 / 3.0) * f64_sqrt(0.05) / 0.03), 0.1, 0.002,
+      "10 mm on cells half a metre lower each has √(0.01/(2 × 0.5)) of Manning's speed");
+    PvShallowWater_drop(&w);
+    hillside(&w, 60.0, 120, 0.05, 0.6);
+    slow = run_down(&w, 0.004, 200);
+    PvShallowWater_drop(&w);
+    hillside(&w, 60.0, 120, 0.05, 0.6);
+    w.breaking_threshold = 0.0;
+    less(slow, 0.7 * run_down(&w, 0.004, 200), "on ground steeper than 1 in 2 a breaking wave's friction slows it");
+    PvShallowWater_drop(&w);
 }
 
 # rust src/coupling.rs: extract_wind_vectors_matches_components, extract_wind_field_returns_correct_size
@@ -478,7 +706,10 @@ fn main(): i64 {
     turns();
     gradients();
     slopes();
+    low();
     floods();
+    grounds();
+    runoff();
     winds();
     return finish(live);
 }

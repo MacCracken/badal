@@ -615,8 +615,9 @@ fn badal_precipitation_map_clone(dst: *BadalPrecipitationMap, src: *BadalPrecipi
 fn badal_precipitation_map_eq(a: *BadalPrecipitationMap, b: *BadalPrecipitationMap): i64 { return _badal_view_eq(a, b,
       &_BADAL_VIEW_RAIN); }
 
-# Makes `out` a map of nx by ny cells with the same rate (mm/h), 0 for one that is negative or a NaN, of a type from 0
-# to 255. BADAL_ERR_INVALID_PARAMETER, with `out` as it was, for a type outside that.
+# Makes `out` a map of nx by ny cells with the same rate (mm/h), 0 for one that is negative or a NaN. The type is the
+# map's own code, 0 rain, 1 snow, 2 sleet and 3 hail, up to 255, and not a BADAL_PRECIPITATION_*.
+# BADAL_ERR_INVALID_PARAMETER, with `out` as it was, for a type below 0 or above 255.
 fn badal_precipitation_map_uniform(out: *BadalPrecipitationMap, nx, ny, origin_x: f32, origin_z: f32, spacing: f32,
   rate_mm_hr: f32,
   precip_type): i64 {

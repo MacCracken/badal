@@ -298,3 +298,14 @@ badal_penman_monteith_et0 20 101325 50 15 0 nan # - | ... nor in air too cold fo
 badal_penman_monteith_et0 20 101325 50 nan 0 2 # - | the same of the radiation
 badal_add_rainfall 10 44.35 nan 0.0421 # A | a depth that is none is not dry ground
 badal_penman_monteith_et0 298.15 101325 50 15 0 nan # A | a wind that is not known is no calm
+# The sun over a place, where a sum over its sky loses 68 to 124 bits.
+badal_sun_position 2194882.500092458 -0.51828223898807668 -0.00041584232592469341 # - | the sun due south at midnight: 2^-85 rad from the meridian
+badal_sun_position 2558460.9949526526 -0.00067449887695508065 -0.00036335013411406607 # - | a place under the sun: 2^-68 rad from it
+badal_sun_position 2912287.9953064397 -0.56769592969790228 6.8861976887803399e+217 # - | a longitude of 1e217 rad, the sun due north at noon
+badal_sun_position 1955756.6549206686 0.39739085530513085 -4.5641525355412492e+24 # - | the same at midnight, for one of -4.6e24 rad
+badal_sun_irradiance 2355191.2620766787 -0.50478302669172115 0.00081444225893217558 0.39566011194006606 # - | a sun that has risen by 2^-81 rad
+badal_sun_irradiance 2445862.117489133 -1.0476914249855551 -1.9589796136809383e-08 0.30036450653969599 # - | one that has set by 2^-82 rad
+badal_sun_irradiance 2119838.9168964094 -0.65606676466082403 5.0471149607150185e+84 0.7 # - | one that has risen by 2^-73 rad, at a longitude of 5e84 rad
+badal_sun_irradiance 2477519.7654890553 0.14626284923477301 -2.5097391995230786e-20 0.75 # - | one that has risen by 2^-124 rad: near longitude 0 f64s lie so close
+badal_sun_position 2477519.7654890553 0.14626284923477301 -2.5097391995230786e-20 # - | the same sun: only its height is so near nothing
+badal_sun_position 2132057.000705447 -0.69999999999999996 2.2886670888057476e-14 # - | the sun 2^-104 rad from due north at noon, near longitude 0

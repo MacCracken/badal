@@ -21,6 +21,7 @@ cyrius build docs/examples/basic.cyr build/basic && ./build/basic
 | `cyrius fuzz --poison=ab --bounds` | damaged JSON | 10 s |
 | `bash scripts/hygiene.sh` | format, lint, documentation, vet, `#must_use` | 10 s |
 | `bash scripts/gates.sh` | all of that and the rest | 5 to 11 min |
+| `bash scripts/gates.sh aarch64` | the part of one target, as a job of CI runs it: `elf`, `aarch64` or `pe` | 2 to 9 min |
 
 After a change of the toolchain's pin, `bash scripts/toolchain.sh --pin` writes the new release's sum for CI.
 

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# gates.sh — everything that must hold before a release. CI runs this script whole.
+# gates.sh — everything that must hold before a release. CI runs it in three jobs, one for each target.
 #
-#   bash scripts/gates.sh            # needs g++, MPFR, python3, qemu-aarch64 and wine; logs in build/gates/
+#   bash scripts/gates.sh                        # all of it: needs g++, MPFR, python3, qemu-aarch64 and wine; logs in build/gates/
+#   bash scripts/gates.sh [elf] [aarch64] [pe]   # the part of the targets named; only aarch64 needs qemu, and only pe wine
+#   GATES_SEED=n bash scripts/gates.sh …         # the truth's rows drawn from n, not from a seed of each run's own
 #
+# - elf's part is what one target settles: the truth's verdict, what is generated, the bundles, hygiene, benches, fuzzing, coverage. The
+#   part of another target is that its bits are elf's, so elf runs there too, and its answers are judged in elf's part, from the same seed.
 # - The lock is checked first: a build fills lib/, so a later check would pass a lib/ that a build had repaired.
 # - It verifies and never repairs: a stale generated file or bundle fails, and stays as it was.
 # - A step passes when it exits 0 and prints its verdict; an exit status alone could be that of nothing done.
@@ -11,7 +15,14 @@
 #   dependencies are missing that one step is skipped, by name.
 set -u
 cd "$(dirname "$0")/.." || exit 2
-[ $# -eq 0 ] || { sed -n 2,12p "$0"; exit 2; }
+[ $# -gt 0 ] || set -- elf aarch64 pe
+JUDGE=no                                                 # whether elf's own part is asked for
+TARGETS=(elf)                                            # what the others' bits are compared with, so it is always there
+for t in "$@"; do
+    case $t in elf) JUDGE=yes ;; aarch64 | pe) TARGETS+=("$t") ;; *) sed -n 2,15p "$0"; exit 2 ;; esac
+done
+ASKED=$*
+SEED=${GATES_SEED:-$((RANDOM + 1))}
 OUT=build/gates
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -22,7 +33,10 @@ FAILED=()
 SKIPPED=()
 NAMES=()
 T0=$(date +%s)
-for tool in g++ python3 qemu-aarch64 wine; do
+TOOLS=(g++ python3)
+case " ${TARGETS[*]} " in *" aarch64 "*) TOOLS+=(qemu-aarch64) ;; esac
+case " ${TARGETS[*]} " in *" pe "*) TOOLS+=(wine) ;; esac
+for tool in "${TOOLS[@]}"; do
     command -v "$tool" > /dev/null || { echo "gates.sh: $tool is required"; exit 2; }
 done
 
@@ -56,7 +70,7 @@ join() { # report what has run
 library() { { find lib -type f | LC_ALL=C sort; echo cyrius.lock; } | xargs sha256sum | sha256sum; }
 staged() { git diff --cached 2> /dev/null | sha256sum; }
 
-echo "gates: badal $(cat VERSION) at $(git rev-parse --short HEAD 2> /dev/null), $(cyrius version 2>&1 | head -1)"
+echo "gates: badal $(cat VERSION) at $(git rev-parse --short HEAD 2> /dev/null), $(cyrius version 2>&1 | head -1), for $ASKED, from seed $SEED"
 LIB=$(library)
 STAGED=$(staged)
 run lock 'are exactly what the tags resolve' cyrius deps --locked --features thermo,fluids        # ushma and pravash too
@@ -64,33 +78,41 @@ join
 [ ${#FAILED[@]} -eq 0 ] || { echo "gates: stopped: lib/ or cyrius.lock is not what the manifest resolves to"; exit 1; }
 
 # ── what is generated, and the truth ────────────────────────────────────────────────────────────────────────────────
-beside constants '^constants: ' $PY scripts/oracle/constants.py --check
-beside rust-tests '^rust tests: .* 0 problems$' $PY scripts/rust_tests.py
-beside doc-links '^doc links: .* 0 broken$' $PY scripts/doc_links.py
-run golden '^golden: .* is what the truth gives$' bash scripts/oracle/truth.sh --golden check
-join
+if [ $JUDGE = yes ]; then
+    beside constants '^constants: ' $PY scripts/oracle/constants.py --check
+    beside rust-tests '^rust tests: .* 0 problems$' $PY scripts/rust_tests.py
+    beside doc-links '^doc links: .* 0 broken$' $PY scripts/doc_links.py
+    run golden '^golden: .* is what the truth gives$' bash scripts/oracle/truth.sh --golden check
+    join
+fi
 # The ranges that weather has, then all the sizes that no product of a formula takes out of the limit's reach, then all it holds for.
-for range in "weather --rows 2000 --seed $((RANDOM + 1))" "wide --rows 2000 --seed $((RANDOM + 1)) --wide 60" "widest --rows 500 --seed $((RANDOM + 1)) --wide 270"; do
+VERDICT="^bits: one answer on ${#TARGETS[@]} targets, $([ $JUDGE = yes ] && echo 'within the limit' || echo 'not judged')\$"
+for range in "weather --rows 2000 --seed $SEED" "wide --rows 2000 --seed $((SEED + 1)) --wide 60" "widest --rows 500 --seed $((SEED + 2)) --wide 270"; do
     # shellcheck disable=SC2086
     set -- $range
     name=$1
     shift
-    run "truth-$name" '^bits: one answer on 3 targets, within the limit$' bash scripts/oracle/truth.sh --targets elf,aarch64,pe "$@"
-    echo "truth: $*, $(grep '^truth: .* judged' "$OUT/truth-$name.log")"
+    run "truth-$name" "$VERDICT" bash scripts/oracle/truth.sh --targets "$(IFS=,; echo "${TARGETS[*]}")" --judge $JUDGE "$@"
+    echo "truth: $*, $(grep -E '^truth: .* (judged|written)' "$OUT/truth-$name.log" | tail -1)"
+    grep ' WRONG ' "$OUT/truth-$name.log"                 # the call that is past the limit
 done
 join
-if command -v cargo > /dev/null && (cd scripts/oracle/crate && cargo build --offline --release --target-dir ../../../build/crate) > "$OUT/crate.log" 2>&1; then
-    run conflicts '^conflicts: .* is what' $PY scripts/oracle/conflicts.py check
-    join
-else
-    SKIPPED+=("conflicts: the frozen crate does not build here ($(tail -1 "$OUT/crate.log" 2> /dev/null))")
+if [ $JUDGE = yes ]; then
+    if command -v cargo > /dev/null && (cd scripts/oracle/crate && cargo build --offline --release --target-dir ../../../build/crate) > "$OUT/crate.log" 2>&1; then
+        run conflicts '^conflicts: .* is what' $PY scripts/oracle/conflicts.py check
+        join
+    else
+        SKIPPED+=("conflicts: the frozen crate does not build here ($(tail -1 "$OUT/crate.log" 2> /dev/null))")
+    fi
 fi
 
 # ── the bundles, as a program takes them ────────────────────────────────────────────────────────────────────────────
-run build 'OK \(' cyrius build src/main.cyr build/badal
-run bundles '3 bundle\(s\) checked' cyrius distlib --check
-join
-if grep -q 'STALE' "$OUT/bundles.log"; then FAILED+=("bundles: stale"); grep STALE "$OUT/bundles.log"; fi
+if [ $JUDGE = yes ]; then
+    run build 'OK \(' cyrius build src/main.cyr build/badal
+    run bundles '3 bundle\(s\) checked' cyrius distlib --check
+    join
+    if grep -q 'STALE' "$OUT/bundles.log"; then FAILED+=("bundles: stale"); grep STALE "$OUT/bundles.log"; fi
+fi
 consumer() { # consumer <target> <program> <define...> : builds it without a warning and runs it
     local target=$1 program=$2 at how=() flag=()
     shift 2
@@ -103,7 +125,7 @@ consumer() { # consumer <target> <program> <define...> : builds it without a war
     tr -d '\r' < "$at.out"
     return $rc
 }
-for t in elf aarch64 pe; do
+for t in "${TARGETS[@]}"; do
     beside "basic-$t" '^Lapse' consumer $t docs/examples/basic.cyr
     beside "sun-$t" '^sunset ' consumer $t docs/examples/sun.cyr
     beside "ground-$t" '^  2   23' consumer $t docs/examples/ground.cyr
@@ -112,7 +134,7 @@ for t in elf aarch64 pe; do
     beside "bundles-log-$t" '^badal.s bundles: ' consumer $t tests/bundles.cyr -D BADAL_LOGGING
 done
 join
-for t in elf aarch64 pe; do
+for t in "${TARGETS[@]}"; do
     for example in basic sun ground flood; do
         diff "$OUT/$example-$t.log" docs/examples/$example.expected || FAILED+=("$example-$t: not docs/examples/$example.expected")
     done
@@ -121,14 +143,18 @@ for t in elf aarch64 pe; do
 done
 
 # ── the suites, and the sources ─────────────────────────────────────────────────────────────────────────────────────
-run suites '^suites: all passed$' bash scripts/suites.sh elf bounds logging aarch64 pe
+SUITES=("${TARGETS[@]}")
+[ $JUDGE = no ] || SUITES+=(bounds logging)
+run suites '^suites: all passed$' bash scripts/suites.sh "${SUITES[@]}"
 grep '^suites' "$OUT/suites.log"
-beside hygiene '^hygiene: .* 0 failures$' bash scripts/hygiene.sh
-beside test "^$(find tests -name '*.tcyr' | wc -l) passed, 0 failed\$" cyrius test
-join
-run bench '=== 1 passed, 0 failed ===' cyrius bench
-run fuzz '=== 1 passed, 0 failed ===' cyrius fuzz --poison=ab --bounds
-run coverage 'gate OK: 100% executed' cyrius coverage --exec --min 100
+if [ $JUDGE = yes ]; then
+    beside hygiene '^hygiene: .* 0 failures$' bash scripts/hygiene.sh
+    beside test "^$(find tests -name '*.tcyr' | wc -l) passed, 0 failed\$" cyrius test
+    join
+    run bench '=== 1 passed, 0 failed ===' cyrius bench
+    run fuzz '=== 1 passed, 0 failed ===' cyrius fuzz --poison=ab --bounds
+    run coverage 'gate OK: 100% executed' cyrius coverage --exec --min 100
+fi
 join
 
 [ "$LIB" = "$(library)" ] || FAILED+=("lib/ or cyrius.lock changed during the run")
@@ -138,4 +164,4 @@ if [ ${#FAILED[@]} -gt 0 ]; then
     printf 'FAILED %s\n' "${FAILED[@]}"
     exit 1
 fi
-echo "gates: all passed in $(($(date +%s) - T0)) s"
+echo "gates: all passed for $ASKED in $(($(date +%s) - T0)) s"

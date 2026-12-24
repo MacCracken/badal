@@ -3,7 +3,8 @@
 #
 #   bash scripts/oracle/truth.sh [--rows N] [--seed N] [--only text] [--targets elf,aarch64,pe] [--wide 60]
 #   CASES=file bash scripts/oracle/truth.sh …              # rows of your own, in the form of scripts/oracle/cases.txt
-#   (--wide N draws half of the arguments from 1e-N to 1eN, of N up to the 270 that the limit holds for)
+#   (--wide N draws half of the arguments from 1e-N to 1eN, of N up to the 270 that the limit holds for; --judge no only compares the
+#   targets' bits, for a run whose x86_64 answers another run judges, from the same seed)
 #
 #   bash scripts/oracle/truth.sh --golden write|check       # tests/golden/truth.tsv, the exact answers that tests/truth.tcyr replays
 #
@@ -12,7 +13,7 @@
 # function that no truth judges is refused too. Everything is written under build/truth/.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-ROWS=2000 SEED=1 ONLY="" TARGETS=elf GOLDEN="" WIDE=()
+ROWS=2000 SEED=1 ONLY="" TARGETS=elf GOLDEN="" JUDGE=yes WIDE=()
 BITS=()
 CASES=${CASES:-scripts/oracle/cases.txt}
 while [ $# -gt 0 ]; do
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
         --only) ONLY=$2 ;;
         --targets) TARGETS=$2 ;;
         --golden) GOLDEN=$2 ;;
+        --judge) JUDGE=$2 ;;
         --wide) WIDE=(--wide "$2") BITS=(--bits 4000) ;;
         *) sed -n 2,13p "$0"; exit 2 ;;
     esac
@@ -85,11 +87,15 @@ for t in ${TARGETS//,/ }; do one "$t" & pids+=($!); done          # --locked bui
 for p in "${pids[@]}"; do wait "$p"; done
 first=${TARGETS%%,*}
 bad=0
-"$OUT/truth" check "$OUT/arguments.bin" "$OUT/$first/answers.bin" --wrong "$OUT/wrong.tsv" "${BITS[@]}" || bad=1
+said="not judged"
+if [ "$JUDGE" != no ]; then
+    "$OUT/truth" check "$OUT/arguments.bin" "$OUT/$first/answers.bin" --wrong "$OUT/wrong.tsv" "${BITS[@]}" || bad=1
+    said="within the limit"
+fi
 n=0
 for t in ${TARGETS//,/ }; do
     n=$((n + 1))
     cmp "$OUT/$first/answers.bin" "$OUT/$t/answers.bin" || { echo "bits: $t's answers are not $first's"; bad=1; }
 done
 [ "$bad" = 0 ] || exit 1
-echo "bits: one answer on $n targets, within the limit"
+echo "bits: one answer on $n targets, $said"

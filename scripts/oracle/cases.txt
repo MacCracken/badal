@@ -297,6 +297,7 @@ badal_penman_monteith_et0 2.4464701840736648e+69 1.4416667534236964e-259 80.5749
 badal_penman_monteith_et0 20 101325 50 15 0 nan # - | ... nor in air too cold for any vapour
 badal_penman_monteith_et0 20 101325 50 nan 0 2 # - | the same of the radiation
 badal_add_rainfall 10 44.35 nan 0.0421 # A | a depth that is none is not dry ground
+badal_sea_land_breeze 300 300 nan # - | no breeze is known for a depth that is none, not even between equal temperatures
 badal_penman_monteith_et0 298.15 101325 50 15 0 nan # A | a wind that is not known is no calm
 # The sun over a place, where a sum over its sky loses 68 to 124 bits.
 badal_sun_position 2194882.500092458 -0.51828223898807668 -0.00041584232592469341 # - | the sun due south at midnight: 2^-85 rad from the meridian

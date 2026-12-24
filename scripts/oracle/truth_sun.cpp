@@ -171,9 +171,8 @@ static void mesoscale() {
         R mean = (R(a[0]) + R(a[1])) / R(2), dt = R(a[0]) - R(a[1]);
         if (mean <= R(0) || a[2] <= 0) return one(R(0));
         R square = K().g * R(a[2]) * abs(dt) / mean;
-        if (dt == R(0)) return one(R(0));
-        if (R(a[2]) * abs(dt) < R(SMALLEST)) return Answer::outside();
-        return one(dt < R(0) ? -sqrt(square) : sqrt(square));
+        if (!(dt == R(0)) && R(a[2]) * abs(dt) < R(SMALLEST)) return Answer::outside();
+        return one(dt < R(0) ? -sqrt(square) : sqrt(square));                        // equal temperatures do not hide a depth that is a NaN
     });
     add("badal_sea_breeze_penetration_km", {{'u', 0, 15, {5, 0}}, {'u', 0, 12, {8, 0}}}, [](const double *a) {
         return one(a[0] <= 0 || a[1] <= 0 ? R(0) : R(a[0]) * R(a[1]) * R("1.8"));

@@ -33,6 +33,15 @@ there and gives the same bits. A program changes its tag and nothing else. The f
 - A program without `dce`, or for aarch64 or Windows, whose builds keep what is not called, grows by the new functions of the core.
 - **moisture**: the comment of `badal_saturation_vapor_pressure` says how near it is to the new formula, 0.2 % from −30 to 35 °C.
 - **docs**: the [roadmap](docs/development/roadmap.md) has only what is left to do, in releases from 2.3.x on.
+- **ci**: one job that ran every gate on three targets → a job each for x86_64, aarch64 and Windows, side by side. `scripts/gates.sh` takes the targets to run,
+  and without one still runs them all. x86_64's job judges the answers; the other two check that theirs have the same bits.
+- **ci**: the truth's rows are drawn from the commit's hash, not from a seed of each run's own. A tag is judged on the rows that its commit passed with on main.
+- **scripts**: `scripts/gates.sh` prints the call that is past the limit, where it printed only how many were.
+
+### Fixed
+- **oracle**: the gates failed now and then, by the seed. The truth of `badal_sea_land_breeze` was 0 for a depth that is a NaN when the two temperatures were equal,
+  since it returned before it looked at the depth; 2 of 400 seeds drew such a call. The library's NaN is right
+  ([ADR 002](docs/adr/002-one-error-limit.md)), and has not changed. The call is now in `cases.txt`, so every run has it.
 
 ### Performance
 - The functions of 2.1.0 take the time they took: over ten turns of each release, one after the other on x86_64, the least times of the 63 benches above 10 ns differ by

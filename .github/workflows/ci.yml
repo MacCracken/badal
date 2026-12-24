@@ -15,24 +15,36 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# CI is the gate: it runs scripts/gates.sh whole, on the three targets, as the maintainer does.
+# CI is the gate: scripts/gates.sh in a job for each target, side by side, so that one that fails is seen by its name and rerun alone. The
+# toolchain is an x86_64 Linux program, so the other two builds are made there and run in qemu and in wine. Without a target's name the
+# script does all of it on one machine, as the maintainer does before a release.
 jobs:
   gates:
-    name: Gates (scripts/gates.sh)
+    name: Gates (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false                  # what the other targets say is wanted too
+      matrix:
+        include:
+          - {target: elf, name: x86_64, packages: ''}
+          - {target: aarch64, name: aarch64, packages: qemu-user}
+          - {target: pe, name: Windows, packages: wine}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24 (pinned — the release-integrity hardening item)
         with:
           persist-credentials: false   # no later step uses git's
 
-      - name: MPFR, qemu and wine
-        # MPFR is the truth that the results are judged against. qemu-user runs the aarch64 builds and wine the PE ones; the wine prefix is
-        # made here, so that its first messages stay out of the logs.
+      - name: MPFR, and what runs the target
+        # MPFR is the truth that the results are judged against, and draws the arguments of each job.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends g++ libmpfr-dev libgmp-dev qemu-user wine >/dev/null
-          WINEDEBUG=-all WINEDLLOVERRIDES='mscoree=;mshtml=' wine wineboot --init
+          sudo apt-get install -y --no-install-recommends g++ libmpfr-dev libgmp-dev ${{ matrix.packages }} >/dev/null
+
+      - name: The wine prefix
+        # Made here, so that its first messages stay out of the logs.
+        if: matrix.target == 'pe'
+        run: WINEDEBUG=-all WINEDLLOVERRIDES='mscoree=;mshtml=' wine wineboot --init
 
       - name: Install Cyrius toolchain
         # The release that cyrius.cyml pins, held to the sum in scripts/toolchain.sha256.
@@ -42,13 +54,16 @@ jobs:
 
       - name: The frozen crate's dependencies
         # conflicts.py asks badal 1.1.1 for its side of each conflict. Without them that one step is skipped, by name.
+        if: matrix.target == 'elf'
         run: cd scripts/oracle/crate && cargo fetch --locked
 
       - name: Gates
+        # The truth's rows are drawn from the commit's hash: the same in the three jobs, of which x86_64's judges the answers that the others
+        # compare theirs with, and the same for a tag as for the commit of main that it is on. Each commit has rows of its own.
         run: |
           set -o pipefail
           mkdir -p build
-          bash scripts/gates.sh 2>&1 | tee build/gates.log
+          GATES_SEED=$((16#$(git rev-parse HEAD | cut -c1-8))) bash scripts/gates.sh ${{ matrix.target }} 2>&1 | tee build/gates.log
 
       - name: The gate's logs, on failure
         if: failure() || cancelled()

@@ -83,7 +83,7 @@ See [math.md](math.md) for every formula, coefficient, and source.
 | Damaged JSON and memory that runs out | `tests/json.fcyr`, under poisoned memory and bounds checks, and `tests/records.tcyr` |
 | The crate's side of each conflict | `scripts/oracle/conflicts.py` |
 
-`scripts/gates.sh` runs all of it, and CI runs that.
+`scripts/gates.sh` runs all of it. CI runs it in three jobs, one each for x86_64, aarch64 and Windows.
 
 ## Consumers
 

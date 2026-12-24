@@ -61,6 +61,16 @@ fn uniform() {
       BADAL_ERR_OUT_OF_MEMORY,
       "a wind too large");
     assert(w.vectors.len == 0 && w.nx == 0 && w.ny == 0 && w.nz == 0, "... is empty");
+    # 1.0000372 and 0.00034527341 m/s: the speed is 5e-17 past the middle of two f32s, which is the f64 nearest to it.
+    var east = 0x3F800138;
+    var north = 0x39B505D0;
+    badal_wind_vector_field_uniform_surface(&w, 1, 1, 0.0, 0.0, 0.0, 100.0, load32(&east), load32(&north));
+    var speed: f32 = w.max_speed;
+    assert_eq(load32(&speed), 0x3F800139, "the speed is rounded to an f32 once");
+    w.max_speed = 0.0;
+    badal_wind_vector_field_add_turbulence(&w, 0.000000000000000000000000000001, 100.0, 1);
+    speed = w.max_speed;
+    assert_eq(load32(&speed), 0x3F800139, "... and so is that of gusts too weak to tell");
     badal_wind_vector_field_uniform_surface(&w, 2, 1, 0.0, 0.0, 0.0, 100.0, 1.0, 0.0);
     badal_wind_vector_field_to_json(&w, text);
     reads("{\"vectors\":[[1.0,0.0,0.0],[1.0,0.0,0.0]],\"dimensions\":[2,1,1],\"origin\":[0.0,0.0,0.0],"
@@ -74,6 +84,9 @@ fn uniform() {
     badal_precipitation_map_uniform(&r, 2, 2, 0.0, 0.0, 1.0, -3.0, 0);
     assert(at32(r.rates.ptr, 0) == 0.0 && at32(r.rates.ptr, 3) == 0.0 && r.max_rate == 0.0, "a negative rate is none");
     assert_eq(badal_precipitation_map_uniform(&r, max, 2, 0.0, 0.0, 1.0, 1.0, 0), BADAL_ERR_OUT_OF_MEMORY, "too large");
+    var wide = 0x100000000;                              # 2^32 by 2^32 cells, which an i64 has as none
+    assert_eq(badal_precipitation_map_uniform(&r, wide, wide, 0.0, 0.0, 1.0, 1.0, 0), BADAL_ERR_OUT_OF_MEMORY,
+      "... whatever the product wraps round to");
     assert(r.rates.len == 0 && r.nx == 0 && r.ny == 0, "... is empty");
     badal_precipitation_map_drop(&r);
 
@@ -205,6 +218,48 @@ fn gusts() {
     badal_wind_vector_field_drop(&base);
 }
 
+# Reads `number` as a cover's spacing, and asserts the f32 that comes of it.
+fn spaced(number: cstring, bits) {
+    var m: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&m, 0);
+    var e = _badal_buf_cstr(text, "[[],[0,0],[0,0],") | _badal_buf_cstr(text, number) | _badal_buf_cstr(text, "]");
+    e = e | badal_cloud_coverage_map_from_json(&m, text.ptr, text.len, err);
+    var spacing: f32 = m.spacing;
+    text.len = 0;
+    return assert(e == BADAL_ERR_NONE && load32(&spacing) == bits, number);
+}
+
+# A number is read as the f32 nearest to it, the even one of two as near. Each of these, and the shortest text of the
+# f32 of the bits 0x15AE43FD, lies half way between two f32s or nearer to that than an f64 can tell.
+fn singles() {
+    test_group("the f32 nearest to a number");
+    var r: BadalPrecipitationMap;
+    var s: BadalPrecipitationMap;
+    badal_precipitation_map_init(&r, 0);
+    badal_precipitation_map_init(&s, 0);
+    var odd = 0x15AE43FD;
+    var spacing: f32 = load32(&odd);
+    badal_precipitation_map_uniform(&r, 1, 1, 0.0, 0.0, spacing, 1.0, 1);
+    r.max_rate = 0.0 - spacing;
+    badal_precipitation_map_to_json(&r, text);
+    assert_eq(badal_precipitation_map_from_json(&s, text.ptr, text.len, err), BADAL_ERR_NONE, "7.038531e-26");
+    assert_eq(badal_precipitation_map_eq(&r, &s), 1, "... is read back as it was written");
+    text.len = 0;
+    badal_precipitation_map_drop(&r);
+    badal_precipitation_map_drop(&s);
+    spaced("16777217", 0x4B800000);                          # 2^24 + 1, a tie
+    spaced("16777219", 0x4B800002);                          # 2^24 + 3, a tie
+    spaced("16777217.00000000000000000001", 0x4B800001);
+    spaced("16777218.99999999999999999999e0", 0x4B800001);
+    spaced("-0.001677721700000000000000000001E+10", 0xCB800001);
+    spaced("9007199791611905", 0x5A000001);                  # 2^53 + 2^29 + 1
+    spaced("7.006492321624085e-46", 0);                      # just under half of the least f32, 2^-149
+    spaced("7.006492321624086e-46", 1);                      # just over it
+    spaced("3.4028235677973366e38", 0x7F7FFFFF);             # just under half way from the greatest to 2^128
+    spaced("3.4028235677973367e38", 0x7F800000);             # just over it
+    spaced("1e39", 0x7F800000);                              # past all of them, as serde has it
+}
+
 # Each record goes to JSON and back unchanged, and a document that is not one leaves the record as it was.
 fn json() {
     test_group("to JSON and back");
@@ -234,6 +289,16 @@ fn json() {
     var bad = "{\"coverage\":[0.5],\"dimensions\":[1,-1],\"origin\":[0,0],\"spacing\":1}";
     assert_eq(badal_cloud_coverage_map_from_json(&n, bad, strlen(bad), err), BADAL_ERR_DESERIALIZE, "a negative count");
     assert_eq(badal_cloud_coverage_map_eq(&m, &n), 1, "... leaves it as it was");
+    var large = "{\"coverage\":[0.5],\"dimensions\":[40000,40000],\"origin\":[0,0],\"spacing\":1}";
+    assert_eq(badal_cloud_coverage_map_from_json(&n, large, strlen(large), err), BADAL_ERR_NONE,
+      "dimensions that its list does not have");
+    assert(n.coverage.len == 1 && n.nx == 40000 && n.ny == 40000, "... are the document's, whatever the list has");
+    var most = "[[],[9223372036854775807,0],[0,0],1]";
+    assert(badal_cloud_coverage_map_from_json(&n, most, strlen(most), err) == BADAL_ERR_NONE
+      && n.nx == 0x7FFFFFFFFFFFFFFF, "... up to 2^63 - 1");
+    most = "[[],[9223372036854775808,0],[0,0],1]";
+    assert_eq(badal_cloud_coverage_map_from_json(&n, most, strlen(most), err), BADAL_ERR_DESERIALIZE,
+      "... and no more");
     badal_cloud_coverage_map_drop(&m);
     badal_cloud_coverage_map_drop(&n);
 
@@ -290,6 +355,7 @@ fn main(): i64 {
     cover();
     gusts();
     json();
+    singles();
     return finish(live);
 }
 

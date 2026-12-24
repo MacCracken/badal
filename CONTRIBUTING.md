@@ -33,15 +33,18 @@ The gates also need `g++`, MPFR and GMP with their headers, Python 3, `qemu-aarc
    and the places where it is likely to fail.
 2. Write the function in triple-double, rounded once at the end ([ADR 004](docs/adr/004-triple-double-evaluation.md)). A new constant goes into
    `scripts/oracle/constants.py`, as its source prints it.
-3. Give it a name in `tests/functions.cyr`, and run
+3. Give it a name in `tests/functions.cyr`. A full run of `truth.sh` refuses a public function without a name there or without a truth. Where its
+   terms can cancel, or its formula changes, add a `tie` in `scripts/oracle/truth.cpp`, so that arguments are drawn there. Then run
    ```bash
    bash scripts/oracle/truth.sh --only badal_name --targets elf,aarch64,pe
    bash scripts/oracle/truth.sh --only badal_name --wide 60
    ```
    **No result may be more than 1 ulp from the exact one, and the limit is never raised**
    ([ADR 002](docs/adr/002-one-error-limit.md)). If it cannot be met, the function is not ready.
-   One seed proves little: run several, and many rows. A row that was ever wrong goes into `scripts/oracle/cases.txt`.
+   One seed proves little: run several, and many rows. A row that was ever wrong goes into `scripts/oracle/cases.txt`, with
+   its part after a `#`: `# - | why` for one that is no conflict with 1.1.1.
 4. `bash scripts/oracle/truth.sh --golden write`, and put the digest that `tests/bits.tcyr` prints into it, when answers were meant to change.
+   A new suite is named in `scripts/suites.sh` with its number of assertions; raise the number when a suite grows.
 5. Put the formula and its source in [math.md](docs/architecture/math.md).
 6. `cyrius distlib --all` writes the bundles. It exits 1, since the two bridges do not compile without the core.
 

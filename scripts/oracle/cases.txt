@@ -4,7 +4,7 @@
 #
 # A line is a function, its arguments, and after a # the conflict's part (A another answer, B a constant, C a tolerance or a
 # step, D lost digits, E rounding), its cause, and a description where the arguments are too many to print. A part of - is
-# no conflict: a row that the port once had wrong, kept so that it stays right.
+# not listed: a row that the port once had wrong, kept so that it stays right. Where 1.1.1 has it wrong too, the document has another call for it.
 
 badal_latent_heat_flux 273.14999999999998 88970.385679385101 100 273.14999999999998 4.5 0.065002993151406979 # - | surface and saturated air are at one temperature: exactly nothing evaporates
 badal_latent_heat_flux 2.9971160339289643e+45 90223.397915079782 100 9.7779523212331412e+57 1.5270123639764626e-05 2.1974117088704789e+28 # - | two vapour pressures alike in 42 digits
@@ -20,8 +20,8 @@ badal_moist_adiabatic_lapse_rate 303.15 4000 # A | the same
 badal_barometric_pressure -1000 0 0.01 # A | there is no pressure to begin with; 1.1.1 works out 0 × inf
 badal_sea_level_correction 0 1000 -3.22 # A | the same, through a column whose mean is 0.03 K
 badal_wet_bulb_temperature_psychrometric 30 97 6800 # A | 1.1.1's Newton iteration ends without settling
-badal_wet_bulb_temperature_psychrometric 815 50 1e9 # A | above 814.9 °C ASHRAE's balance can have more than one root, or none; 2.0.0 refuses over 814 °C
-badal_apply_coriolis 0.785 1e18 10 2 # A | the time is 32 thousand million years: its last place is 128 s, a hundredth of a radian; 2.0.0 refuses angles of 2^40 rad or more
+badal_wet_bulb_temperature_psychrometric 815 50 1e9 # - | 2.0.0 refused over 814 °C; ASHRAE's balance has one root up to 1075.2 °C
+badal_apply_coriolis 0.785 1e18 10 2 # A | the time is 32 thousand million years: its last place is 128 s, a hundredth of a radian; 2.0.0 refused angles of 2^40 rad or more
 badal_classify_stability 0.0063 1 # A | 0.0063 - 0.006 is not under 0.0003, which 1.1.1's subtraction rounds it to
 badal_classify_stability 0.0095 0 # A | the same on the other side
 badal_standard_temperature inf # A | above the last layer the temperature is the last layer's; 1.1.1 works out inf × 0
@@ -131,5 +131,170 @@ badal_wind_vector 4 60 # E
 badal_add_rainfall 85.861013709571907 1 -0.1 -0.7122456483465226 # E
 badal_cloud_attenuated_irradiance 1000 0.92240122038484207 # E
 badal_energy_helicity_index 1500 201.00471983988356 # E
+badal_flood_from_rainfall 5 8.0408767990125973 # E
 badal_geometric_altitude 1597.336921574908 # E
 badal_geopotential_altitude 13999.6 # E
+
+# Parcels at the edge of what they can be, and next to their surroundings (2.0.1).
+badal_lifting_condensation_level_exact 50 50 5000 # A | saturated air whose own vapour pressure is above the pressure: it has no mixing ratio
+badal_lifting_condensation_level_exact 50 60 5000 # - | the same, under a dew point above the temperature
+badal_lifting_condensation_level_exact 50 60 13000 # - | the same under a pressure between the two vapour pressures: the air has its own, 12.4 kPa, and a mixing ratio | 130 hPa
+badal_lifting_condensation_level_exact -250 -250 100000 # - | saturated air under the pole of the vapour formula has no vapour
+badal_lifting_condensation_level_exact 2.3999999999999999 19.999999999999989 499.99999999999994 # - | saturated at 2.4 °C, whose vapour pressure is 727 Pa
+badal_parcel_temperature 50 50 5000 5000 # A | the same air has no way up
+badal_lifted_index_from_surface 50 50 5000 -10 # A | and no lifted index
+badal_lifting_condensation_level_exact 1.0105383715550299e+71 1.010538371553808e+71 5.202947902351794e+24 # - | the level is within 1e-9 of the way to the pole of the vapour formula | 1e71 °C
+badal_lifting_condensation_level_exact 469.37707157915156 469.37707157915156 2.948425171552067e+39 # - | saturated, where T + 273.15 - 273.15 is not T
+badal_lifted_index_from_surface 28.81422543106911 23.81422543106911 100000 1.534600862735645e-06 # - | the parcel is within 5e-23 K of its surroundings
+badal_lifted_index_from_surface 28.81422443206911 23.81422443206911 100000 1.5345988857738144e-09 # - | the same, nearer
+badal_lifted_index_from_surface 17.734150774457746 1.4863409637862617 94182.634638213363 -22.805056007323046 # - | an f64's last place from its surroundings
+badal_moist_adiabat_temperature 290 1935.3993715691122 387.07987431382247 # - | the way passes its own vapour pressure by 1.4e-16 of it
+badal_moist_adiabat_temperature 280 993.08324381176249 297.92497314352875 # - | the way stays clear of it by 3.6e-17
+badal_moist_adiabat_temperature 250 97.390917296842289 1947.8183459368458 # - | the way passes it by 1e-16, going down
+badal_sounding_cape_cin 3 290.0 100000.0 0.3013124120585049 0.30131241205850484 0 0 0 0 0 0 0 0 0 0 300.0 300.0 0.1 # - | all of the energy lies between two levels an f64 apart | 3 levels, the last two an f64 apart near 0.3 Pa
+badal_sounding_cape_cin 3 290.0 100000.0 7.676050263751316 7.676050263751315 0 0 0 0 0 0 0 0 0 0 300.0 300.0 0.001 # - | the same | 3 levels, the last two an f64 apart near 7.7 Pa
+badal_sounding_cape_cin 3 281.3090637977939 96049.1753022933 33507.71653526447 33507.716535264466 0 0 0 0 0 0 0 0 0 0 286.1560024229085 325.9251555702391 225.92515557023907 # - | the parcel is the warmer by some 2e-14 K, at the top of a level an f64 thick through which the air is 100 K cooler | 3 levels, the last two an f64 apart near 335 hPa
+badal_sounding_cape_cin 3 294.4713355181935 102493.8946883396 32130.6893077883 32130.689307788285 0 0 0 0 0 0 0 0 0 0 302.9964220819055 100247.36627346846 247.3662734684558 # - | the same, and the air 100,000 K cooler | 3 levels, the last two two f64s apart near 321 hPa
+badal_sounding_cape_cin 3 285.856792993758 100855.15767102974 40483.5771862723 34492.829601363366 0 0 0 0 0 0 0 0 0 0 292.1265490178893 1e22 233.21966568597273 # - | the parcel is the warmer by some 1e-14 K, at the top of a level through which the air cools from 1e22 K | 3 levels, one of them of 1e22 K
+badal_sounding_cape_cin 3 301.0 100000.00000000019 90000.0000000003 39999.99999999962 0 0 0 0 0 0 0 0 0 0 299.9999999999991 297.2927057567616 268.2491019270587 # - | the parcel grazes its surroundings by some 1e-21 K | 3 levels, saturated
+badal_sounding_cape_cin 3 266.06615445245563 98007.537887705432 95972.844092346932 84146.822527400291 0 0 0 0 0 0 0 0 0 0 275.85826149167008 2.1900179687804351e+20 264.10183703363992 # - | such a level ends an f64 over the condensation level, and its line was counted from its hot end there | 3 levels, one of them of 2e20 K
+badal_sounding_cape_cin 3 290 100000 90000 80000 0 0 0 0 0 0 0 0 0 0 300 5 280 # - | the parcel starts as warm as its surroundings and is the warmer from there: exactly nothing holds it back | 3 levels, one of them of 5 K
+badal_sounding_cape_cin 3 303 94500 86000 76000 0 0 0 0 0 0 0 0 0 0 310 1e200 290 # - | the crossing is 1e-198 of the way from a level's top | 3 levels, one of them of 1e200 K
+badal_sounding_cape_cin 7 242.59410725623167 151658.98913100897 151658.98913100889 151658.98913100886 151658.98913100883 11864.640684174381 8408.2827227088073 8408.2827227088019 0 0 0 0 0 0 268.16778712631077 1.874209473630162 268.16778712631077 22.166946517676426 22.166946517676426 123.11285535361786 120.4998832756386 0 0 0 0 0 0 # - | the parcel is the cooler by some 2e-14 K, between levels an f64 apart: 200 bits were too few for the truth | 7 levels, the first four an f64 or two apart
+badal_sounding_cape_cin 3 281.71919313795883 94188.201913006938 46871.102552249205 41654.353745094595 0 0 0 0 0 0 0 0 0 0 290.76785075077578 251.75506861389292 244.70014961592983 # - | the parcel grazes its surroundings by some 3e-20 K, which asks the truth for its temperature to 1e-36 of itself | 3 levels, 291 K at the lowest
+badal_barometric_pressure -5912600.3 1e-250 288.15 # - | a power of e past 700, of numbers and with an answer in the domain
+badal_barometric_pressure 5912600.3 1e250 288.15 # - | the same, falling
+# 2.0.1: the air's edges, where a formula has a limit or none, and ties in a guard.
+badal_altimeter_setting 0 0 288 # A | no pressure is at an infinite altitude, so the setting is the limit, 0; 1.1.1 takes it for sea level's
+badal_altimeter_setting -5 0 288 # A | no altitude has a negative pressure; 1.1.1 gives sea level's setting
+badal_altimeter_setting nan 0 288 # - | a NaN is no pressure of 0
+badal_pressure_altitude 0 # A | the limit: the standard's pressure comes to 0 only at an infinite height; 1.1.1 gives sea level's 0 m
+badal_pressure_altitude -5 # A | no altitude has a negative pressure; 1.1.1 gives sea level's 0 m
+badal_density_altitude 0 288.15 # A | the limit, as for the pressure altitude
+badal_density_altitude -5 288.15 # A | no altitude has a negative density; 1.1.1 gives sea level's 0 m
+badal_density_altitude 101325 -10 # A | the same for a temperature below 0 K
+badal_density_altitude 101325 0 # A | the limit: air at 0 K is without end in density, and the standard's grows without end downwards
+badal_density_altitude 0 0 # A | no pressure and no temperature have no density
+badal_potential_temperature 288 0 # A | the limit: from no pressure to 1000 hPa the parcel warms without end
+badal_potential_temperature 288 -5 # - | no value: 1.1.1's 0
+badal_sea_level_correction 95000 500 -10 # A | no column has a mean temperature below 0 K; 1.1.1 gives the station's own pressure
+badal_sea_level_correction 95000 100000 -325 # A | the same at a mean of exactly 0 K
+badal_mixing_ratio 101325 101325 # A | the limit: all of the air is vapour; 1.1.1 gives dry air's 0
+badal_mixing_ratio 104771 101325 # A | no air has more vapour than pressure; 1.1.1 gives dry air's 0
+badal_mixing_ratio 0 0 # A | there is no air
+badal_specific_humidity 100000 37800 # A | the limit: P - 0.378 e is exactly 0; 1.1.1 gives dry air's 0
+badal_specific_humidity 100000 37800.000000000007 # - | one step of an f64 above it
+badal_specific_humidity 100000 37799.999999999993 # A | one step below it there is no such air
+badal_specific_humidity 200000 75600 # A | the same
+badal_specific_humidity 50200.58032870293 18975.819364249706 # A | the same
+badal_dew_point -243.5 50 # A | the limit at the pole of the vapour formula; 1.1.1 works out -inf/inf
+badal_dew_point -250 50 # A | below the pole there is no vapour, and no dew point
+badal_heat_index 26.10546875 72.578125 # - | Steadman's form is exactly 80 °F, where Rothfusz's regression begins
+badal_heat_index 27.82666015625 0.068359375 # - | the same
+badal_heat_index 25.6751708984375 90.70556640625 # - | the same
+badal_heat_index 26.65625 49.375 # - | the same
+badal_heat_index 27.558294644431168 11.373970298431644 # - | the same, in 53 bits of each
+badal_heat_index 27.274020081572964 23.349792308202808 # - | the same
+badal_heat_index 27.14027044799884 28.984351339623302 # - | the same
+badal_wind_direction 0 nan # - | a NaN has no direction
+badal_wind_speed inf nan # A | a wind with a part that is not known has no speed
+badal_wind_chill 1 inf # A | -inf, as (0.3965 T - 11.37) V^0.16 has it; 1.1.1 works out inf - inf
+badal_rain_rate 7 nan # A | a CAPE that is not known is no CAPE of 0
+badal_rain_rate 3 nan # A | the same
+badal_rain_rate 1 nan # - | a stratus drizzles without CAPE
+badal_atmosphere_to_growing_conditions 288.15 10 nan # A | a sun whose height is not known is no night
+badal_snow_accumulation 10 nan # A | a temperature that is not known gives no ratio; 1.1.1 takes the one above -5 °C
+badal_precipitation_type 7 5 nan nan # -
+badal_precipitation_type 7 5 nan 100 # A | the type turns on a wet bulb that is not known: none; 1.1.1 has rain
+badal_precipitation_type 7 nan 5 100 # A | the same of the surface temperature
+badal_precipitation_type 7 nan -5 100 # - | snow, whatever the surface is at
+badal_pressure_gradient_force inf inf # -
+badal_wet_bulb_temperature_psychrometric 100 10 101325 # A | hotter than boiling, with vapour far under the pressure: 1.1.1 refuses it
+badal_wet_bulb_temperature_psychrometric 150 5 101325 # A | the same
+badal_wet_bulb_temperature_psychrometric 200 1 101325 # A | the same
+badal_wet_bulb_temperature_psychrometric 1050 0.001 1.1e9 # -
+badal_wet_bulb_temperature_psychrometric 1075 50 1e10 # -
+badal_wet_bulb_temperature_psychrometric 1076 50 1e10 # A | past 2501/2.326 °C the latent heat of ASHRAE's balance is negative
+badal_wet_bulb_temperature_psychrometric -237.7027460786909 89.40104172018972 46643.96321304607 # - | hardly any vapour: the bulb is the temperature
+badal_wet_bulb_temperature_psychrometric -237.5477790013743 5.684315659736172 103650.73350539211 # - | the same
+badal_wet_bulb_temperature_psychrometric -232.25477406002167 96.10752500080959 2.64964541331816e-156 # - | a pressure as small as the vapour's
+badal_wet_bulb_temperature_psychrometric 0 50 1e40 # - | a bulb of -1e-35 °C
+# the sun, heat and severe weather
+badal_solar_zenith_angle -2.4502826224053189 -0.69131003118447432 3.1415926535897931 # - | a latitude past a pole, the sun overhead
+badal_solar_zenith_angle 0 1e-160 0 # - | an angle whose square is below every f64
+badal_solar_zenith_angle 0 0 1e-200 # - | the same
+badal_solar_zenith_angle 1e-200 0 0 # - | the same
+badal_solar_zenith_angle 0.4 0.4 1e-170 # - | the same, away from the equator
+badal_extraterrestrial_radiation_daily 2 1 # A | the latitude, in radians, is past a pole, where there is no day; 1.1.1 works the formula out all the same
+badal_clear_sky_insolation_daily 2 172 0.75 # A | the same
+badal_day_length 2 0.4 # A | the same
+badal_day_length 0.4 2 # A | the same of a declination
+badal_sunrise_sunset -2 0.4 # A | the same of a latitude
+badal_sensible_heat_flux 300 288 nan 1.225 # A | a wind that is not known is no calm
+badal_open_water_evaporation 298.15 101325 50 nan # A | the same
+badal_latent_heat_flux 288.15 101325 50 293.15 nan 1 # A | the same
+badal_latent_heat_flux 288.15 101325 100 288.15 nan 1 # - | the same where nothing would evaporate
+badal_surface_energy_balance 500 0.1 inf # - | nothing evaporates: all that the ground leaves is sensible heat
+badal_net_radiation inf 0.3 0 0 # - | the formula's infinity
+badal_net_radiation inf 0.3 300 400 # - | the same
+badal_net_radiation 800 inf 300 400 # - | the same below 0
+badal_equilibrium_temperature 0 inf # - | no light is none for any albedo
+badal_equilibrium_temperature -1361 2 # A | an irradiance below 0 is no light; 1.1.1 multiplies it by 1 - albedo, which is below 0 too
+badal_air_mass 5 # A | a sun below the horizon is held to it; 1.1.1 holds the angle and takes the cosine of another
+badal_air_mass -1.5 # A | the same on the zenith's other side
+badal_air_mass 6.283185307179586 # - | a sun below the horizon, at a cosine of 1
+badal_latent_heat_flux 234.30096901564391 50000 8.109575146573784e-16 100.9120435914011 5 1 # - | air with next to no vapour, the surface near its dew point
+badal_latent_heat_flux 298.693482993727 50000 1.9715937620773936e-16 105.45408579519865 5 1 # - | the same
+badal_latent_heat_flux 320.3 101325 100 320.3 5 1 # - | surface and saturated air are at one temperature
+badal_latent_heat_flux 288.70136121072875 43235.700225772125 100 288.70136121072875 14.909528608599702 1 # - | the same
+badal_derecho_composite 4.1910592534321462e-216 3.3949849686673542e+126 1.9687150518367878e+206 # - | large and small factors whose product is neither
+badal_sensible_heat_flux 3.3608651492360085e+210 325.1 4.0569283705051727e+128 1.8029618983816509e-183 # - | the same
+badal_latent_heat_flux 1.3167796888442578e-188 1.3541524277336932e-94 1.6789357688407045e-130 1.3694697557570949e+111 3.2309311074471166e-134 2.2518952324891254e-196 # - | the same
+badal_energy_helicity_index 2000 -200 # - | an index of nothing at or below 0
+badal_supercell_composite 2000 20 -200 # - | the same
+badal_significant_tornado 1500 20 -150 500 # - | the same
+badal_derecho_composite 2000 25 -20 # - | the same
+badal_derecho_composite_full 980 2000 -25 20 # - | the same
+badal_sea_breeze_penetration_km -5 6 # - | a breeze that blows from the land brings no front inland
+badal_diurnal_temperature_range -100 0 # - | a surface that takes in nothing
+badal_urban_heat_island -5 1 0 # - | a city of nobody
+# Sums that cancel past a triple-double, and turns of 2^40 rad and more.
+badal_apply_coriolis 0.78500000000000003 86400 11.417673743954978 20.023346957238406 # - | the two terms cancel in 100 bits and more
+badal_apply_coriolis 0.78500000000000003 10000000 -11.060869501039139 25.609070736351793 # - | the two terms cancel in 100 bits and more
+badal_apply_coriolis -0.9 1e15 6.4753365667350167 14.00850967856265 # - | the two terms cancel in 100 bits and more
+badal_apply_coriolis -0.81371333618864206 217188.09237097052 15.028758822642292 8.9893878752066616 # - | the two terms cancel in 100 bits and more
+badal_apply_coriolis 1.245 86400 8.6975811763574189 11.968006847934994 # - | the two terms cancel in 100 bits and more
+badal_apply_coriolis -1.2 7.6e15 -7.5 3.25 # - | 2^40 rad and more
+badal_apply_coriolis 0.785 -1.7e268 10 2 # - | 2^40 rad and more
+badal_apply_coriolis 3e200 1.7e268 -4 12.5 # - | 2^40 rad and more
+badal_apply_coriolis 3.141592653589793 1e40 3 -4 # - | 2^40 rad and more
+badal_apply_coriolis -0.28745699516128737 26581001541352020 -0.013930169902209855 -0.11292534995891401 # - | an angle just under 2^40 rad, whose own error the size of what is left has to allow for: 77 bits of the sum are gone | 1.1e12 rad
+badal_apply_coriolis -1.1313922173940227 8328558530859082 -0.00029897410220325327 1.9755551278269334e-06 # - | the same for the other component | 1.1e12 rad
+badal_apply_pressure_gradient 0 39.0625 0 39.0625 1.25 250 7 0.4375 0.4375 # - | the push undoes the wind
+badal_apply_pressure_gradient 0 5507.8125 0 5507.8125 1.25 3000 7 5.140625 5.140625 # - | the push undoes the wind
+badal_apply_pressure_gradient 0 4804.6875 0 4804.6875 1.25 3000 30 19.21875 19.21875 # - | the push undoes the wind
+badal_apply_pressure_gradient 100000.0 104681.48449498092 100000.0 104681.48449498092 1.3457042757089799 99099.4145163145 48.6654002481798 0.8541874223831425 0.8541874223831425 # - | ... all but 158 bits down
+badal_penman_monteith_et0 305.18012937913858 65968.175190892987 68.684186489669457 -3.8018263653125279 0 2.168853308569564 # - | the radiation's term and the wind's cancel in 106 bits
+badal_penman_monteith_et0 285.5 100000 30 -7.0287504233419895 0 1.2838628739118576 # - | ... altogether
+# Limits, each with an argument that tells `<` from `<=` or from another limit there.
+badal_heat_index 30.7 90 # - | 87.26 °F: past the end of the adjustment for damp air
+badal_heat_index 28 85.3 # - | the same adjustment begins over 85 %
+badal_precipitation_type 3 10 8 6.25 # - | exactly 0.5 mm/h, which is rain, not drizzle
+badal_moist_adiabat_temperature 300 3540 2000 # - | the air comes to its own vapour pressure at the end of the path
+badal_moist_adiabat_temperature 280 992.4 281.8 # - | the same, on the way
+badal_barometric_pressure nan 0 288.15 # - | no pressure, at no height
+
+# A NaN argument leaves a NaN.
+badal_altimeter_setting nan 100 288.15 # - | a pressure that is none is not a pressure of 0
+badal_surface_energy_balance 0 nan 2.8 # - | the residual too
+badal_surface_energy_balance inf 0.1 -0.5 # - | infinities that cancel leave a NaN, the same one on every target
+badal_cape_simple 3.7008431375517552e+227 9.2980183807187641e+126 3.598273946216151e+162 # - | the answer fits an f64, and the difference times the depth does not
+badal_cin_simple -5.5261514682382385e-36 6.6371136644710073e+160 6.7415782537337621e+169 # - | the same
+badal_moist_adiabatic_lapse_rate 4.6781875898870591e+189 4.4299928487164311e-43 # - | vapour alone: the limit g Rv T/(R L), whatever the size
+badal_lifting_condensation_level_exact 3.8479238806548633e+159 2.8350511317304507e-211 70497.354746031007 # - | the level is still where Bolton's formula has vapour
+badal_surface_energy_balance nan nan inf # - | nothing known of any part
+badal_penman_monteith_et0 2.4464701840736648e+69 1.4416667534236964e-259 80.574933199954074 9.4030002828961567 4.7336867289080127 3.7034508771791931e+189 # - | a trace of air in a gale: the pressure over the temperature is no f64, and the wind makes up for it
+badal_penman_monteith_et0 20 101325 50 15 0 nan # - | ... nor in air too cold for any vapour
+badal_penman_monteith_et0 20 101325 50 nan 0 2 # - | the same of the radiation
+badal_add_rainfall 10 44.35 nan 0.0421 # A | a depth that is none is not dry ground
+badal_penman_monteith_et0 298.15 101325 50 15 0 nan # A | a wind that is not known is no calm

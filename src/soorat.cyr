@@ -4,7 +4,9 @@
 # These records own memory. `_init` and `_clone` make a new one and free nothing; every other function takes one so
 # made. A function that fills a record replaces what it held; when its grid is too large the record is left empty, with
 # dimensions of 0, and the function returns BADAL_ERR_OUT_OF_MEMORY. `_drop` frees what a record holds. A program may
-# read a list's `ptr` and `len`; what its elements are is said beside it.
+# read a list's `ptr` and `len`; what its elements are is said beside it. A grid that a function here made has as many
+# elements as its dimensions say; one that was read from JSON has whatever dimensions the document gives, so hold an
+# index to `len` and not to them. (Their product may be past an i64.)
 
 # ── what the records share ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -202,8 +204,8 @@ fn badal_cloud_field_layer(field: *BadalCloudField, k): *BadalCloudLayer {
     return layers.ptr + k * sizeof(BadalCloudLayer);
 }
 
-# Makes `out` one layer: a base (m), a thickness (m), of which less than 0 is 0, a coverage, held to [0, 1], and a type,
-# 0 to 255. Its optical depth is 5 times the coverage. BADAL_ERR_INVALID_PARAMETER for a type outside that, or
+# Makes `out` one layer: a base (m), a thickness (m), 0 for one below 0 or a NaN, a coverage, held to [0, 1], and a
+# type, 0 to 255. Its optical depth is 5 times the coverage. BADAL_ERR_INVALID_PARAMETER for a type outside that, or
 # BADAL_ERR_OUT_OF_MEMORY.
 fn badal_cloud_field_single_layer(out: *BadalCloudField, base_m: f32, thickness_m: f32, coverage: f32,
   cloud_type): i64 {
@@ -220,7 +222,7 @@ fn badal_cloud_field_single_layer(out: *BadalCloudField, base_m: f32, thickness_
     return _badal_buf_append(_badal_view_list(out, 0), &layer, 1, sizeof(BadalCloudLayer));
 }
 
-# How much of the sky is covered over each cell of a level grid.
+# How much of the sky is covered over each cell of a level grid. Its list has nx ny cells, unless it was read from JSON.
 struct BadalCloudCoverageMap {
     coverage: BadalBuf;                  # f32s, 0 to 1: cell (x, y) is at y nx + x
     nx;
@@ -457,7 +459,7 @@ fn _badal_noise_between(r: *BadalTd, a: *BadalTd, b: *BadalTd, t: *BadalTd): i64
 
 # ── winds ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-# The wind at each point of a grid, one level or more.
+# The wind at each point of a grid, one level or more. Its list has nx ny nz points, unless it was read from JSON.
 struct BadalWindVectorField {
     vectors: BadalBuf;                   # three f32s each, u, v and w (m/s): point (x, y, z) is at (z ny + y) nx + x
     nx;
@@ -536,8 +538,9 @@ fn badal_wind_vector_field_uniform_surface(out: *BadalWindVectorField, nx, ny, o
 # Makes the level wind gusty: to u and to v, two noises of their own (badal_cloud_coverage_map_from_noise has which),
 # times the intensity and the speed there, at places over a length (m), the size of an eddy. Each level has a patch of
 # the noise of its own. A component moves by no more than about the intensity times the speed, so calm air stays calm,
-# and the same seed always does the same. max_speed becomes the new one. An intensity or a length that is not positive
-# and finite, or vectors that do not match the dimensions, change nothing. Returns BADAL_ERR_NONE.
+# and the same seed always does the same. max_speed becomes the new one, a NaN's left
+# out. An intensity or a length that is not positive and finite, or vectors that do not match the dimensions, change
+# nothing. Returns BADAL_ERR_NONE.
 fn badal_wind_vector_field_add_turbulence(field: *BadalWindVectorField, intensity: f32, correlation_length_m: f32,
   seed): i64 {
     var strength: f64 = intensity;
@@ -583,7 +586,7 @@ fn badal_wind_vector_field_add_turbulence(field: *BadalWindVectorField, intensit
 
 # ── rain ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-# How hard it rains or snows on each cell of a level grid.
+# How hard it rains or snows on each cell of a level grid. Its list has nx ny cells, unless it was read from JSON.
 struct BadalPrecipitationMap {
     rates: BadalBuf;                     # f32s (mm/h): cell (x, y) is at y nx + x
     nx;
@@ -645,7 +648,8 @@ fn badal_precipitation_map_uniform(out: *BadalPrecipitationMap, nx, ny, origin_x
 
 # ── a slice of the atmosphere ───────────────────────────────────────────────────────────────────────────────────────
 
-# The temperature and the pressure over a stretch of ground, up to an altitude.
+# The temperature and the pressure over a stretch of ground, up to an altitude. Each list has nx n_alt points, unless it
+# was read from JSON.
 struct BadalAtmosphericSection {
     temperature: BadalBuf;               # f32s (K): point x of level a is at a nx + x
     pressure: BadalBuf;                  # f32s (Pa)
@@ -724,7 +728,8 @@ fn badal_atmospheric_section_isa(out: *BadalAtmosphericSection, min_x: f32, max_
 # ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 # Each `_to_json` appends a record to `out`, and returns BADAL_ERR_NONE, or BADAL_ERR_OUT_OF_MEMORY with `out` as it
 # was. Each `_from_json` reads the `n` bytes at `p` into `out`, and returns BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or
-# BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0.
+# BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`, which may be 0. The dimensions it reads are the
+# document's, and are not held to the length of its lists.
 
 # A list's element from its node.
 fn _badal_json_read_f32(r: *BadalJson, v, at): i64 {
@@ -815,7 +820,7 @@ fn badal_cloud_coverage_map_to_json(map: *BadalCloudCoverageMap, out: *BadalBuf)
 
 # Reads the `n` bytes at `p` as the JSON of a BadalCloudCoverageMap into `out`, whose own points go. Returns
 # BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
-# which may be 0.
+# which may be 0. The dimensions are the document's: hold an index to coverage.len, not to them.
 fn badal_cloud_coverage_map_from_json(out: *BadalCloudCoverageMap, p, n, err: *BadalError): i64 {
     var fresh: BadalCloudCoverageMap;
     badal_cloud_coverage_map_init(&fresh, _badal_view_owner(out));
@@ -854,7 +859,7 @@ fn badal_wind_vector_field_to_json(field: *BadalWindVectorField, out: *BadalBuf)
 
 # Reads the `n` bytes at `p` as the JSON of a BadalWindVectorField into `out`, whose own points go. Returns
 # BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
-# which may be 0.
+# which may be 0. The dimensions are the document's: hold an index to vectors.len, not to them.
 fn badal_wind_vector_field_from_json(out: *BadalWindVectorField, p, n, err: *BadalError): i64 {
     var fresh: BadalWindVectorField;
     badal_wind_vector_field_init(&fresh, _badal_view_owner(out));
@@ -888,7 +893,7 @@ fn badal_precipitation_map_to_json(map: *BadalPrecipitationMap, out: *BadalBuf):
 
 # Reads the `n` bytes at `p` as the JSON of a BadalPrecipitationMap into `out`, whose own points go. Returns
 # BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
-# which may be 0.
+# which may be 0. The dimensions are the document's: hold an index to rates.len, not to them.
 fn badal_precipitation_map_from_json(out: *BadalPrecipitationMap, p, n, err: *BadalError): i64 {
     var fresh: BadalPrecipitationMap;
     badal_precipitation_map_init(&fresh, _badal_view_owner(out));
@@ -922,7 +927,7 @@ fn badal_atmospheric_section_to_json(section: *BadalAtmosphericSection, out: *Ba
 
 # Reads the `n` bytes at `p` as the JSON of a BadalAtmosphericSection into `out`, whose own points go. Returns
 # BADAL_ERR_NONE, or BADAL_ERR_DESERIALIZE or BADAL_ERR_OUT_OF_MEMORY with `out` as it was and the reason in `err`,
-# which may be 0.
+# which may be 0. The dimensions are the document's: hold an index to each list's length, not to them.
 fn badal_atmospheric_section_from_json(out: *BadalAtmosphericSection, p, n, err: *BadalError): i64 {
     var fresh: BadalAtmosphericSection;
     badal_atmospheric_section_init(&fresh, _badal_view_owner(out));

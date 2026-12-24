@@ -76,11 +76,12 @@ fn badal_classify_intensity(rate_mm_hr: f64): i64 {
 }
 
 # A rain rate (mm/h) for a cloud and the CAPE (J/kg): 2 √(CAPE/100) up to 100 from a cumulonimbus, 1 + 0.003 CAPE up
-# to 10 from a nimbostratus, 0.3 from a stratus and none from the rest.
+# to 10 from a nimbostratus, 0.3 from a stratus and none from the rest. A CAPE below 0 counts as 0; a NaN gives a NaN
+# from the two clouds whose rate it sets.
 #must_use
 fn badal_rain_rate(cloud_type, cape_j_kg: f64): f64 {
-    var cape: f64 = 0.0;
-    if (cape_j_kg > 0.0) { cape = cape_j_kg; }
+    var cape: f64 = cape_j_kg;
+    if (cape_j_kg < 0.0) { cape = 0.0; }
     var r: BadalTd;
     _badal_td_set(&r, cape);
     if (cloud_type == BADAL_CLOUD_CUMULONIMBUS) {
@@ -102,15 +103,17 @@ fn badal_rain_rate(cloud_type, cape_j_kg: f64): f64 {
 
 # What falls from a cloud, for the surface temperature, the warmest wet bulb below the cloud (°C) and the CAPE (J/kg):
 # hail from a cumulonimbus over 2000 J/kg; snow up to a wet bulb of 0 °C and sleet up to 1.5; freezing rain on a
-# surface at or below 0 °C; then rain, or drizzle under 0.5 mm/h.
+# surface at or below 0 °C; then rain, or drizzle under 0.5 mm/h. None where a value that is looked at on the way there
+# is a NaN: the CAPE under a cumulonimbus or a nimbostratus, then the wet bulb, then the surface.
 #must_use
 fn badal_precipitation_type(cloud_type, surface_temp_c: f64, wet_bulb_c: f64, cape_j_kg: f64): i64 {
     if (badal_cloud_type_produces_precipitation(cloud_type) == 0) { return BADAL_PRECIPITATION_NONE; }
     var rate: f64 = badal_rain_rate(cloud_type, cape_j_kg);
-    if (rate <= 0.0) { return BADAL_PRECIPITATION_NONE; }
+    if ((rate > 0.0) == 0) { return BADAL_PRECIPITATION_NONE; }
     if (cape_j_kg > 2000.0 && cloud_type == BADAL_CLOUD_CUMULONIMBUS) { return BADAL_PRECIPITATION_HAIL; }
     if (wet_bulb_c <= 0.0) { return BADAL_PRECIPITATION_SNOW; }
     if (wet_bulb_c <= 1.5) { return BADAL_PRECIPITATION_SLEET; }
+    if (wet_bulb_c != wet_bulb_c || surface_temp_c != surface_temp_c) { return BADAL_PRECIPITATION_NONE; }
     if (surface_temp_c <= 0.0) { return BADAL_PRECIPITATION_FREEZING_RAIN; }
     if (rate < 0.5) { return BADAL_PRECIPITATION_DRIZZLE; }
     return BADAL_PRECIPITATION_RAIN;
@@ -120,7 +123,9 @@ fn badal_precipitation_type(cloud_type, surface_temp_c: f64, wet_bulb_c: f64, ca
 #must_use
 fn badal_accumulation(rate_mm_hr: f64, duration_hours: f64): f64 {
     if (rate_mm_hr <= 0.0 || duration_hours <= 0.0) { return 0.0; }
-    return rate_mm_hr * duration_hours;
+    var depth: f64 = rate_mm_hr * duration_hours;
+    if (depth != depth) { return F64_NAN; }              # processors differ in which of two they hand on
+    return depth;
 }
 
 # The depth of snow (cm) that so much water (mm) makes at a surface temperature (°C). 0 for none.
@@ -134,9 +139,10 @@ fn badal_snow_accumulation(liquid_mm: f64, surface_temp_c: f64): f64 {
     return _badal_td_round(&r);
 }
 
-# The ratio of snow to its water, by depth: 15 below -15 °C, 12 below -5 °C, and 8 above.
+# The ratio of snow to its water, by depth: 15 below -15 °C, 12 below -5 °C, and 8 above. A NaN for a NaN.
 #must_use
 fn badal_snow_liquid_ratio(surface_temp_c: f64): f64 {
+    if (surface_temp_c != surface_temp_c) { return F64_NAN; }
     if (surface_temp_c < -15.0) { return 15.0; }
     if (surface_temp_c < -5.0) { return 12.0; }
     return 8.0;

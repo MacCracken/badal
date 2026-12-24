@@ -19,6 +19,7 @@ TRUTH = ROOT / "build/truth/truth"
 CASES = ROOT / "scripts/oracle/cases.txt"
 PAGE = ROOT / "docs/development/conflicts.md"
 START, END = "<!-- tables: written by scripts/oracle/conflicts.py -->", "<!-- end of the tables -->"
+NAN = float("nan")
 CODES = ["None", "InvalidTemperature", "InvalidPressure", "InvalidHumidity", "InvalidAltitude", "ComputationError",
          "InvalidParameter"]
 PARTS = {
@@ -48,7 +49,8 @@ FIELDS = {
     "apply_coriolis": ["u", "v"],
     "apply_pressure_gradient": ["u", "v"],
 }
-CLASSES = {"classify_stability": ["stable", "neutral", "unstable"]}
+CLASSES = {"classify_stability": ["stable", "neutral", "unstable"],
+           "precipitation_type": ["none", "drizzle", "rain", "snow", "sleet", "freezing rain", "hail"]}
 
 
 def run(*command, cwd=None):
@@ -66,8 +68,8 @@ def plain(x):
 
 def exact(text):
     """The truth's 25 digits, cut to 20 where there are more."""
-    if text == "-0":
-        return "0"
+    if text in ("-0", "nan"):
+        return "0" if text == "-0" else "NaN"
     m = re.match(r"(-?)(\d*)\.?(\d*)(e.*)?$", text)
     if not m or len((m[2] + m[3]).lstrip("0")) <= 20:
         return text
@@ -88,11 +90,13 @@ def value(kind, word):
 
 def cases():
     """The conflicts of cases.txt: the function, its arguments, the part, the cause and the description. Their lines alone go to
-    build/, for the truth and the crate to answer: a part of - is no conflict."""
+    build/, for the truth and the crate to answer: a part of - is not listed."""
     found, lines = [], []
     for line in CASES.read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
+        if "#" not in line:
+            sys.exit(f"conflicts: a line of cases.txt says no part after a #: {line}")
         call, note = line.split("#", 1)
         if note.split("|")[0].strip() == "-":
             continue
@@ -120,12 +124,12 @@ def tables():
     for line in (OUT / "wrong.tsv").read_text().splitlines():
         ulps, call, index, why = line.split("\t")
         name, given = call[6:-1].split("(")
-        wrong.setdefault((name, tuple(float(a) for a in given.split(", "))), []).append((float(ulps), int(index), why))
+        given = tuple(NAN if "nan" in a else float(a) for a in given.split(", "))          # one object, so that the key is one
+        wrong.setdefault((name, given), []).append((float(ulps), int(index), why))
     rows, idle = {part: [] for part in PARTS}, []
     for (name, given, part, cause, label), answer, line in zip(listed, answers, golden):
-        key = (name, tuple(given))
-        found = next((w for (n, a), w in wrong.items()
-                      if n == name and a[:len(given)] == key[1][:len(a)] and not any(given[len(a):]) and not any(a[len(given):])), None)
+        found = next((w for (n, a), w in wrong.items()              # compared as text: a NaN is not equal to itself
+                      if n == name and repr(a[:len(given)]) == repr(tuple(given[:len(a)])) and not any(given[len(a):]) and not any(a[len(given):])), None)
         if not found:
             idle.append(f"{name}{tuple(given)}")
             continue
@@ -145,7 +149,7 @@ def tables():
                     theirs, ours = CLASSES[name][answer[1]], CLASSES[name][kinds[0][1]]
             else:
                 m = re.match(r"is (\S+), (?:exactly|want) (\S+)", why)
-                theirs, ours = m[1].replace("-nan", "NaN"), exact(m[2])
+                theirs, ours = m[1].replace("-nan", "nan").replace("nan", "NaN"), exact(m[2])
                 if name in CLASSES:
                     theirs, ours = (CLASSES[name][int(v)] for v in (m[1], m[2]))
                 elif kinds[index - 1][0] == "f":

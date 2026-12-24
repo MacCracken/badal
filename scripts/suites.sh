@@ -4,7 +4,8 @@
 #   bash scripts/suites.sh [elf] [bounds] [aarch64] [pe] [logging]       # elf alone when nothing is named
 #
 # A target passes when each suite on it exits 0 and prints a clean summary, built without a warning, and says what the elf run
-# says. Logs are in build/suites/. `cyrius test` runs the same suites on x86_64, one after the other.
+# says. Logs are in build/suites/. `cyrius test` runs the same suites on x86_64, one after the other. The last line, `suites: all
+# passed`, is printed only when nothing failed.
 #
 # A suite that does not end is stopped after 240 s of its own processor time, which what else the host is doing cannot use up, or half an hour.
 set -u
@@ -12,6 +13,10 @@ cd "$(dirname "$0")/.." || exit 2
 OUT=$PWD/build/suites
 export WINEDEBUG=-all
 [ $# -gt 0 ] || set -- elf
+# Every suite and the number of assertions it holds: one that is gone or cut short fails, and so does one that is not named here. One that has
+# grown fails until its new number is here, or what it gained could go again unseen.
+declare -A HOLDS=([air]=206 [atmosphere]=177 [bits]=4 [clouds]=149 [coupling]=109 [flush]=6 [foundation]=76 [integration]=17 [lift]=84 [records]=408 [wide]=14
+    [logging]=41 [sky]=254 [soorat]=82 [thermal]=74 [truth]=4)
 AT_ONCE=$(($(nproc) / 2 > 1 ? $(nproc) / 2 : 1))         # the host is shared
 one() { # one <target> <suite> : what it printed is in <target>/<suite>.out, the refusal, if any, in .bad
     local t=$1 s=$2 dir flag=() how=()
@@ -36,12 +41,18 @@ one() { # one <target> <suite> : what it printed is in <target>/<suite>.out, the
         elif ! grep -qE '^[1-9][0-9]* passed, 0 failed \([1-9][0-9]* total\)$' "$dir.out"; then echo "no clean summary" > "$dir.bad"; fi
     fi
 }
+count() { sed -nE 's/^([1-9][0-9]*) passed, 0 failed .*/\1/p' "$OUT/$1/$2.out"; }          # its summary's, wherever what went to stderr stands
 for t in "$@"; do
-    case $t in elf | bounds | logging | aarch64 | pe) ;; *) sed -n 2,7p "$0"; exit 2 ;; esac
+    case $t in elf | bounds | logging | aarch64 | pe) ;; *) sed -n 2,8p "$0"; exit 2 ;; esac
     rm -rf "${OUT:?}/$t"
     mkdir -p "$OUT/$t"
 done
-suites=$(cd tests && ls ./*.tcyr | sed 's#^\./##; s#\.tcyr$##')
+bad=0
+suites=$(printf '%s\n' "${!HOLDS[@]}" | LC_ALL=C sort)
+for f in tests/*.tcyr; do
+    f=$(basename "$f" .tcyr)
+    [ -n "${HOLDS[$f]:-}" ] || { echo "FAIL $f: tests/$f.tcyr is not named in scripts/suites.sh"; bad=1; }
+done
 for t in "$@"; do
     for s in $suites; do
         while [ "$(jobs -rp | wc -l)" -ge "$AT_ONCE" ]; do wait -n; done
@@ -49,7 +60,6 @@ for t in "$@"; do
     done
 done
 wait
-bad=0
 for t in "$@"; do
     n=0
     asserts=0
@@ -57,14 +67,21 @@ for t in "$@"; do
         if [ -s "$OUT/$t/$s.bad" ]; then
             echo "FAIL $t $s: $(cat "$OUT/$t/$s.bad")"
             bad=$((bad + 1))
+        elif [ ! -s "$OUT/$t/$s.out" ]; then                                       # its job was stopped
+            echo "FAIL $t $s: it left no output"
+            bad=$((bad + 1))
+        elif [ "$(count "$t" "$s")" != "${HOLDS[$s]}" ]; then
+            echo "FAIL $t $s: $(count "$t" "$s") assertions, and scripts/suites.sh says ${HOLDS[$s]}"
+            bad=$((bad + 1))
         elif [ -f "$OUT/elf/$s.out" ] && ! cmp -s "$OUT/elf/$s.out" "$OUT/$t/$s.out"; then
             echo "FAIL $t $s: its output is not elf's"
             bad=$((bad + 1))
         else
             n=$((n + 1))
-            asserts=$((asserts + $(tail -1 "$OUT/$t/$s.out" | cut -d' ' -f1)))
+            asserts=$((asserts + $(count "$t" "$s")))
         fi
     done
     echo "suites: $t: $n passed of $(echo "$suites" | wc -l), $asserts assertions"
 done
-[ "$bad" -eq 0 ]
+[ "$bad" -eq 0 ] || exit 1
+echo "suites: all passed"

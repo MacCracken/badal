@@ -21,6 +21,24 @@ fn pressures() {
       "... exactly");
 }
 
+# What the formulas come to where the pressure, the column's temperature or the density ends.
+fn pressure_edges() {
+    test_group("pressure at its edges");
+    var nan: f64 = F64_NAN;
+    var force: f64 = badal_pressure_gradient_force(F64_POS_INF, F64_POS_INF);
+    assert_eq(load64(&force), load64(&nan), "an infinite push on infinite air is the one NaN, to the bit");
+    is_nan(badal_sea_level_correction(95000.0, 500.0, -10.0), "no column is colder than 0 K");
+    is_nan(badal_sea_level_correction(95000.0, 100000.0, -325.0), "... nor is one at 0 K");
+    near(badal_sea_level_correction(90000.0, 150000000.0 * _gcr_cr_pow2(996), 280.0), 3307057224.16, 0.01,
+      "a height near the last f64 has its limit, not the station's pressure");
+    same(badal_sea_level_correction(0.0, 500.0, 280.0), 0.0, "no pressure is none at sea level");
+    same(badal_barometric_pressure(30000.0, F64_POS_INF, 0.001), F64_POS_INF, "an infinite one is infinite anywhere");
+    same(badal_altimeter_setting(0.0, 0.0, 288.0), 0.0, "no pressure has a setting of 0, not sea level's");
+    same(badal_altimeter_setting(0.0, 500.0, 288.0), 0.0, "... at any elevation");
+    is_nan(badal_altimeter_setting(-5.0, 0.0, 288.0), "a negative pressure has none");
+    is_nan(badal_altimeter_setting(F64_NAN, 0.0, 288.0), "nor has a NaN");
+}
+
 # rust src/pressure.rs: geostrophic_wind_vector_buys_ballot
 fn buys_ballot() {
     test_group("the geostrophic wind as a vector");
@@ -85,6 +103,11 @@ fn vapour() {
     less(0.0, badal_specific_humidity(1000.0, 101325.0), "a specific humidity");
     near(badal_relative_humidity(2338.0, 2338.0), 100.0, 0.01, "saturated air");
     near(badal_relative_humidity(1169.0, 2338.0), 50.0, 0.5, "half saturated");
+    same(badal_mixing_ratio(101325.0, 101325.0), F64_POS_INF, "air that is all vapour has no dry air to share it");
+    is_nan(badal_mixing_ratio(104771.0, 101325.0), "none has more vapour than pressure");
+    is_nan(badal_mixing_ratio(0.0, 0.0), "nor is there a ratio without air");
+    same(badal_specific_humidity(100000.0, 37800.0), F64_POS_INF, "the specific humidity's pole, exactly");
+    is_nan(badal_specific_humidity(100000.0, 37799.0), "... and past it there is none");
 }
 
 # rust src/moisture.rs: dew_point_reasonable, dew_point_100_percent_equals_temp, dew_point_zero_humidity_returns_none
@@ -103,7 +126,12 @@ fn dew_points() {
     assert_eq(badal_dew_point(20.0, -10.0, &out), 0, "none below 0 %");
     assert_eq(badal_dew_point(20.0, 101.0, &out), 0, "none above 100 %");
     assert_eq(badal_dew_point(20.0, F64_NAN, &out), 0, "none for a NaN");
+    assert_eq(badal_dew_point(-250.0, 50.0, &out), 0, "none in air too cold for any vapour");
     same(out, 7.0, "... and nothing is stored");
+    assert_eq(badal_dew_point(-243.5, 50.0, &out), 1, "at the formula's pole");
+    same(out, -243.5, "... it is the pole");
+    assert_eq(badal_dew_point(F64_NAN, 50.0, &out), 1, "and for a NaN temperature");
+    is_nan(out, "... a NaN");
 }
 
 # The National Weather Service's chart (°F): the temperature, the humidity (%) and the heat index.
@@ -135,6 +163,9 @@ fn heat() {
     near(badal_heat_index(40.0, 5.0), (f - 2.0 * f64_sqrt(8.0 / 17.0) - 32.0) / 1.8, 0.000000001,
       "dry air's adjustment, in °F");
     near(badal_heat_index(27.0, 100.0), badal_heat_index(26.99, 100.0), 0.1, "no jump at 27 °C");
+    # 1980 T + 47 RH is exactly 55100 here, where Steadman's form is 80 °F and Rothfusz's regression begins
+    near(badal_heat_index(27.558294644431168, 11.373970298431644), 26.184698153423, 0.00000000001,
+      "exactly 80 °F is the regression's, however many digits it takes");
     less(35.0, badal_heat_index(35.0, 80.0), "hot and humid feels hotter");
 }
 
@@ -169,6 +200,51 @@ fn wet_bulbs() {
     assert_neq(badal_wet_bulb_temperature_psychrometric(20.0, 0.0, 100000.0, &out, err), 0, "none in dry air");
     assert_neq(badal_wet_bulb_temperature_psychrometric(F64_NAN, 50.0, 100000.0, &out, err), 0, "none for a NaN");
     assert_neq(badal_wet_bulb_temperature_psychrometric(20.0, 50.0, 100.0, &out, err), 0, "none where water boils");
+}
+
+# Asserts the psychrometric wet bulb of air at a temperature (°C), a humidity (%) and a pressure (Pa).
+fn bulb(t: f64, rh: f64, p: f64, want: f64, what: cstring) {
+    assert_eq(badal_wet_bulb_temperature_psychrometric(t, rh, p, &out, err), BADAL_ERR_NONE, what);
+    same(out, want, "... to the last place");
+}
+
+# ... that it is refused with a code, and `out` as it was.
+fn no_bulb(t: f64, rh: f64, p: f64, code, what: cstring) {
+    out = 7.0;
+    assert_eq(badal_wet_bulb_temperature_psychrometric(t, rh, p, &out, err), code, what);
+    same(out, 7.0, "... with nothing stored");
+}
+
+# The wet bulbs are the truth's (scripts/oracle/truth_lift.cpp), rounded once.
+fn wet_bulb_range() {
+    test_group("the wet bulb in hot, cold and thin air");
+    bulb(100.0, 10.0, 101325.0, 51.577798551121646, "a sauna");
+    bulb(150.0, 5.0, 101325.0, 68.73727237982403, "hotter than water boils");
+    bulb(815.0, 50.0, 1000000000.0, 735.600685415627, "815 °C under 10,000 atmospheres");
+    bulb(-237.7027460786909, 89.40104172018972, 46643.96321304607, -237.7027460786909, "next to no vapour");
+    bulb(-237.5477790013743, 5.684315659736172, 103650.73350539211, -237.5477790013743, "... in drier air");
+    no_bulb(100.0, 100.0, 101325.0, BADAL_ERR_INVALID_PRESSURE, "none with more vapour than pressure");
+    no_bulb(1076.0, 50.0, 10000000000.0, BADAL_ERR_INVALID_TEMPERATURE, "none past the end of the latent heat");
+}
+
+# What falls when a value it depends on is a NaN: a NaN, or no type.
+fn rain_from_nothing() {
+    test_group("precipitation from a NaN");
+    is_nan(badal_rain_rate(BADAL_CLOUD_NIMBOSTRATUS, F64_NAN), "no rate without the energy");
+    is_nan(badal_rain_rate(BADAL_CLOUD_CUMULONIMBUS, F64_NAN), "... from a cumulonimbus either");
+    same(badal_rain_rate(BADAL_CLOUD_STRATUS, F64_NAN), 0.3, "a stratus does not need it");
+    is_nan(badal_snow_liquid_ratio(F64_NAN), "no ratio without a temperature");
+    is_nan(badal_snow_accumulation(10.0, F64_NAN), "... and no depth");
+    var nan: f64 = F64_NAN;
+    var other: f64 = 0xFFF8000000000001;
+    var depth: f64 = badal_accumulation(other, 2.0);
+    assert_eq(load64(&depth), load64(&nan), "... of rain either, and it is the one NaN, to the bit");
+    var none = BADAL_PRECIPITATION_NONE;
+    var ns = BADAL_CLOUD_NIMBOSTRATUS;
+    assert_eq(badal_precipitation_type(ns, 5.0, 5.0, F64_NAN), none, "no type without the energy");
+    assert_eq(badal_precipitation_type(ns, 5.0, F64_NAN, 200.0), none, "... the wet bulb");
+    assert_eq(badal_precipitation_type(ns, F64_NAN, 5.0, 200.0), none, "... or the surface");
+    assert_eq(badal_precipitation_type(ns, F64_NAN, -5.0, 200.0), BADAL_PRECIPITATION_SNOW, "snow is snow anywhere");
 }
 
 # rust src/wind.rs: coriolis_at_45_degrees, coriolis_at_equator, coriolis_at_pole, coriolis_reference_values
@@ -266,18 +342,24 @@ fn profile() {
     near(badal_log_wind_profile(10.0, 10.0, 10.0, 0.03), 10.0, 0.01, "the same at the same height");
     less(10.0, badal_log_wind_profile(10.0, 10.0, 50.0, 0.03), "more higher up");
     less(badal_log_wind_profile(10.0, 10.0, 2.0, 0.03), 10.0, "less lower down");
+    var high: f64 = badal_wind_at_height(10.0, 10.0, 100.0, 0.03);
+    inside(high, 13.9, 14.0, "the bridge's wind at 100 m from one at 10 m");
+    same(high, badal_log_wind_profile(10.0, 10.0, 100.0, 0.03), "... is the profile's");
 }
 
 fn main(): i64 {
     begin();
     var live = fl_live_count();
     pressures();
+    pressure_edges();
     buys_ballot();
     altimeters();
     vapour();
     dew_points();
     heat();
     wet_bulbs();
+    wet_bulb_range();
+    rain_from_nothing();
     coriolis();
     force_and_chill();
     thermal_wind();

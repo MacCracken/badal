@@ -1,4 +1,5 @@
-# error.cyr — badal's errors: a code for the program, and the text the 1.x crate's `BadalError` carries.
+# error.cyr — badal's errors: a code for the program, and a text. The text begins with the kind of error in the words of
+# the 1.x crate's `BadalError` ("invalid pressure: "); the reason after it is often the port's own.
 #
 # A fallible function returns a code, BADAL_ERR_NONE when it succeeded, and takes an `err: *BadalError`, which may be 0,
 # for the text. It writes to `err` and leaves its results alone when it fails. Codes 1 to 6 are 1.x's variants in order;
@@ -99,10 +100,11 @@ fn _badal_error_kind(code): cstring {
 
 # Appends the error's text to `out`, as Rust's `{}` writes it: "invalid pressure: " and the message. The port's own
 # codes leave out the colon when there is no message. Returns BADAL_ERR_OUT_OF_MEMORY, with `out` as it was, if the text
-# does not fit.
+# does not fit, and BADAL_ERR_INVALID_PARAMETER, with nothing written, if `out` is the error's own message.
 #must_use
 fn badal_error_display(err: *BadalError, out: *BadalBuf): i64 {
     var m: *BadalBuf = _badal_error_msg(err);
+    if (out == m) { return BADAL_ERR_INVALID_PARAMETER; }       # growing it would free what is being read
     var before = out.len;
     var code = err.code;
     var e = _badal_buf_cstr(out, _badal_error_kind(code));

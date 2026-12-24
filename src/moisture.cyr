@@ -28,11 +28,13 @@ fn badal_saturation_vapor_pressure(temp_celsius: f64): f64 {
 }
 
 # Puts the dew point (°C) at `out`: where Bolton's vapour pressure is the air's. Returns 1, or 0 with `out` as it was
-# when the relative humidity (%) is not in (0, 100].
+# when the relative humidity (%) is not in (0, 100], or the air is below the formula's pole, -243.5 °C, where it has no
+# vapour. At the pole the limit is the pole, for any humidity.
 #
 # With x = ln(RH/100) (t + b) it is b (x + a t)/(a b - x), Bolton's exponent and its inverse with t + b multiplied out.
 fn badal_dew_point(temp_celsius: f64, humidity_percent: f64, out): i64 {
     if (humidity_percent != humidity_percent || humidity_percent <= 0.0 || humidity_percent > 100.0) { return 0; }
+    if (temp_celsius < -BADAL_MAGNUS_B) { return 0; }
     var x: BadalTd;
     var s: BadalTd;
     _badal_td_set(&x, humidity_percent);
@@ -50,24 +52,27 @@ fn badal_dew_point(temp_celsius: f64, humidity_percent: f64, out): i64 {
     return 1;
 }
 
-# r = share e/(P - less e), or 0 for a denominator at or below 0.
-fn _badal_vapor_share_td(r: *BadalTd, e: f64, p: f64, less: *BadalTd): i64 {
+# r = 0.622 e/(P - part e/500), as 311 e/(500 P - part e): products of whole numbers, which are exact, so that a
+# denominator of 0 is 0. There it is +∞ for an e above 0, and past it a NaN.
+fn _badal_vapor_share_td(r: *BadalTd, e: f64, p: f64, part: f64): i64 {
     var d: BadalTd;
-    _badal_td_mul_d(&d, less, -e);
-    _badal_td_add_d(&d, &d, p);
-    if (d.h <= 0.0) { return _badal_td_set(r, 0.0); }
-    _badal_td_mul_d(r, &_BADAL_TD_EPSILON, e);
-    return _badal_td_div(r, r, &d);
+    _badal_td_prod_dd(&d, p, 500.0);
+    _badal_td_prod_dd(r, e, part);
+    _badal_td_sub(&d, &d, r);
+    if (d.h > 0.0) {
+        _badal_td_prod_dd(r, e, 311.0);
+        return _badal_td_div(r, r, &d);
+    }
+    if (d.h == 0.0 && e > 0.0) { return _badal_td_set(r, F64_POS_INF); }
+    return _badal_td_set(r, F64_NAN);
 }
 
-# The mixing ratio (kg of vapour a kg of dry air) for a vapour pressure and a total pressure (Pa): 0.622 e/(P - e). 0
-# for e ≥ P.
+# The mixing ratio (kg of vapour a kg of dry air) for a vapour pressure and a total pressure (Pa): 0.622 e/(P - e). +∞
+# for e = P, air that is all vapour, and a NaN for e > P, which no air has, or where both are 0.
 #must_use
 fn badal_mixing_ratio(vapor_pressure: f64, total_pressure: f64): f64 {
-    var one: BadalTd;
     var r: BadalTd;
-    _badal_td_set(&one, 1.0);
-    _badal_vapor_share_td(&r, vapor_pressure, total_pressure, &one);
+    _badal_vapor_share_td(&r, vapor_pressure, total_pressure, 500.0);
     return _badal_td_round(&r);
 }
 
@@ -84,11 +89,12 @@ fn badal_relative_humidity(actual_vp: f64, saturation_vp: f64): f64 {
     return _badal_td_round(&r);
 }
 
-# The specific humidity (kg of vapour a kg of air): 0.622 e/(P - 0.378 e). 0 where the denominator is not above 0.
+# The specific humidity (kg of vapour a kg of air): 0.622 e/(P - 0.378 e). +∞ where the denominator is 0 and a NaN where
+# it is below 0: both only for e > P, which no air has. A NaN too where both pressures are 0.
 #must_use
 fn badal_specific_humidity(vapor_pressure: f64, total_pressure: f64): f64 {
     var r: BadalTd;
-    _badal_vapor_share_td(&r, vapor_pressure, total_pressure, &_BADAL_TD_VAPOR_DEFICIT);
+    _badal_vapor_share_td(&r, vapor_pressure, total_pressure, 189.0);
     return _badal_td_round(&r);
 }
 
@@ -111,7 +117,11 @@ fn badal_heat_index(temp_celsius: f64, humidity_percent: f64): f64 {
     _badal_td_prod_dd(&w, humidity_percent, 47.0);
     _badal_td_add(&hi, &hi, &w);
     _badal_td_div_d(&hi, &hi, 1000.0);
-    if (_badal_td_lt_d(&hi, 80.0) == 0) { _badal_rothfusz_td(&hi, &t, humidity_percent); }
+    var least: BadalTd;                                  # it is below 80 °F while 1980 °C + 47 rh < 55100: all exact
+    _badal_td_prod_dd(&least, temp_celsius, 1980.0);
+    _badal_td_add_d(&least, &least, -55100.0);
+    _badal_td_add(&least, &least, &w);
+    if ((least.h < 0.0) == 0) { _badal_rothfusz_td(&hi, &t, humidity_percent); }
     _badal_td_add_d(&hi, &hi, -32.0);
     _badal_td_mul_d(&hi, &hi, 5.0);
     _badal_td_div_d(&hi, &hi, 9.0);
@@ -162,7 +172,9 @@ fn _badal_rothfusz_td(r: *BadalTd, t: *BadalTd, rh: f64): i64 {
 }
 
 # The wet-bulb temperature (°C) by Stull's fit (2011), at 101.325 kPa: for a relative humidity of 5 to 99 % and -20 to
-# 50 °C, with a mean absolute error under 0.3 °C. A NaN for a humidity below 0.
+# 50 °C, with errors of -1 to 0.65 °C and a mean absolute error under 0.3 °C, but not for air both cold and dry. There
+# it can come out above the temperature itself (-20 °C and 5 %: -17.6 °C); badal_wet_bulb_temperature_psychrometric
+# holds there too. A NaN for a humidity below 0.
 #must_use
 fn badal_wet_bulb_temperature(temp_celsius: f64, humidity_percent: f64): f64 {
     var rh: BadalTd;
@@ -198,18 +210,18 @@ fn _badal_stull(k): *BadalTd { return &_BADAL_TD_STULL + 24 * k; }
 
 # ── the thermodynamic wet bulb ──────────────────────────────────────────────────────────────────────────────────────
 
-# What its equation needs, a row of six triple-doubles: the temperature's height over the pole of Bolton's formula
-# (°C), the saturation vapour pressure there (Pa), the pressure less that, the mixing ratio over 0.621945, that of
-# saturated air less it, and 1.006 + 1.86 w.
+# What its equation needs, a row of triple-doubles: the temperature's height over the pole of Bolton's formula (°C), the
+# saturation vapour pressure e_s there (Pa), 0.621945 P/(P - e), the share of e_s that the air lacks, 1.006 + 1.86 w,
+# the pressure P, the temperature, and the air's own vapour pressure e.
 enum _BadalBulbCase {
     _BADAL_BULB_OVER = 0;
     _BADAL_BULB_VAPOUR = 24;
-    _BADAL_BULB_REST = 48;
-    _BADAL_BULB_RATIO = 72;
-    _BADAL_BULB_DEFICIT = 96;
-    _BADAL_BULB_HEAT = 120;
-    _BADAL_BULB_PRESSURE = 144;
-    _BADAL_BULB_TEMPERATURE = 168;
+    _BADAL_BULB_FACTOR = 48;
+    _BADAL_BULB_LACK = 72;
+    _BADAL_BULB_HEAT = 96;
+    _BADAL_BULB_PRESSURE = 120;
+    _BADAL_BULB_TEMPERATURE = 144;
+    _BADAL_BULB_AIR = 168;
     _BADAL_BULB_SIZE = 24;               # f64s
 }
 
@@ -218,7 +230,9 @@ enum _BadalBulbCase {
 fn _badal_ashrae(k): *BadalTd { return &_BADAL_TD_ASHRAE + 24 * k; }
 
 # The equation of the depression d = t - t*, and its derivative at out + 24. ASHRAE's balance, put together again so
-# that nothing cancels near saturation: (1.006 + 1.86 w) d - (2501 - 2.326 t*)(W_s(t*) - w) = 0.
+# that nothing cancels near saturation: (1.006 + 1.86 w) d - (2501 - 2.326 t*)(W_s(t*) - w) = 0, where W_s(t*) - w is
+# 0.621945 P/(P - e) (e_s(t*) - e)/(P - e_s(t*)). It divides before it multiplies: two small pressures have no product.
+# A bulb at which water boils is too warm: -1, with no slope to follow.
 fn _badal_bulb_equation(of, d: *BadalTd, out): i64 {
     var above: BadalTd;
     var steep: BadalTd;
@@ -234,26 +248,34 @@ fn _badal_bulb_equation(of, d: *BadalTd, out): i64 {
     _badal_td_div(&u, &u, of + _BADAL_BULB_OVER);
     _badal_td_neg(&u, &u);
     _badal_td_div(&steep, &steep, &above);               # d ln e_s/dt* = a b/(t* + b)²
-    _badal_td_expm1(&short, &u);
-    _badal_td_mul(&short, &short, of + _BADAL_BULB_VAPOUR);
-    _badal_td_add(&vapour, of + _BADAL_BULB_VAPOUR, &short);
-    _badal_td_sub(&rest, of + _BADAL_BULB_REST, &short);
-    # W_s(t*) - W_s(t) = P (e_s(t*) - e_s(t))/((P - e_s(t*))(P - e_s(t)))
-    _badal_td_mul(&u, &short, of + _BADAL_BULB_PRESSURE);
-    _badal_td_div(&u, &u, &rest);
-    _badal_td_div(&u, &u, of + _BADAL_BULB_REST);
-    _badal_td_add(&u, &u, of + _BADAL_BULB_DEFICIT);
-    _badal_td_mul(&u, &u, _badal_ashrae(0));
+    if (u.h > -1.0) {                                    # e_s(t*) - e, by their shares of e_s(t) while those are near
+        _badal_td_expm1(&short, &u);
+        _badal_td_add_d(&vapour, &short, 1.0);
+        _badal_td_add(&short, &short, of + _BADAL_BULB_LACK);
+        _badal_td_mul(&short, &short, of + _BADAL_BULB_VAPOUR);
+        _badal_td_mul(&vapour, &vapour, of + _BADAL_BULB_VAPOUR);
+    } else {
+        _badal_td_exp(&vapour, &u);
+        _badal_td_mul(&vapour, &vapour, of + _BADAL_BULB_VAPOUR);
+        _badal_td_sub(&short, &vapour, of + _BADAL_BULB_AIR);
+    }
+    _badal_td_sub(&rest, of + _BADAL_BULB_PRESSURE, &vapour);
+    if (rest.h <= 0.0) {
+        _badal_td_set(out + 24, 0.0);
+        return _badal_td_set(out, -1.0);
+    }
+    _badal_td_div(&u, &short, &rest);                    # W_s(t*) - w
+    _badal_td_mul(&u, &u, of + _BADAL_BULB_FACTOR);
     _badal_td_sub(&heat, of + _BADAL_BULB_TEMPERATURE, d);
     _badal_td_mul(&heat, &heat, _badal_ashrae(1));
     _badal_td_rsub_d(&heat, 2501.0, &heat);
     _badal_td_mul(&v, of + _BADAL_BULB_HEAT, d);
     _badal_td_mul(&short, &heat, &u);
     _badal_td_sub(out, &v, &short);
-    _badal_td_mul(&v, &vapour, &steep);                  # the derivative: that of W_s is 0.621945 P e_s' /(P - e_s)²
-    _badal_td_mul(&v, &v, of + _BADAL_BULB_PRESSURE);
-    _badal_td_div(&v, &v, &rest);
-    _badal_td_div(&v, &v, &rest);
+    _badal_td_div(&v, &vapour, &rest);                   # the derivative: that of W_s is 0.621945 P e_s'/(P - e_s)²
+    _badal_td_mul(&v, &v, &steep);
+    _badal_td_div(&rest, of + _BADAL_BULB_PRESSURE, &rest);
+    _badal_td_mul(&v, &v, &rest);
     _badal_td_mul(&v, &v, _badal_ashrae(0));
     _badal_td_mul(&v, &v, &heat);
     _badal_td_mul(&u, &u, _badal_ashrae(1));
@@ -261,17 +283,22 @@ fn _badal_bulb_equation(of, d: *BadalTd, out): i64 {
     return _badal_td_add(out + 24, &v, of + _BADAL_BULB_HEAT);
 }
 
-# Above this (°C) ASHRAE's equation may have more than one root, or none: 2.326 (t + b)² passes a b (2501 - 2.326 t)
-# at 814.9.
-const _BADAL_BULB_MOST = 814.0;
+# Up to 2501/2.326 = 1075.2 °C, where the latent heat of ASHRAE's equation comes to 0, it has one root below that (its
+# proof is in docs/architecture/math.md). For hotter air it may have several, or none.
+const _BADAL_BULB_MOST = 1075.0;
+
+# Where e_s/P is below this part of the temperature, 2^-75, the bulb is the temperature to far past its last place: the
+# depression is below 0.622 (2501 + 2.326 × 243.5)/1.006 e_s/P, and that is under 2^11 e_s/P.
+const _BADAL_BULB_SAME = 0.0000000000000000000000264697796016968856;
 
 # Puts the thermodynamic wet-bulb temperature (°C) at `out`: where evaporating water into the air at this pressure (Pa)
 # would bring both to one temperature. It is the root t* of ASHRAE's balance W = ((2501 - 2.326 t*) W_s(t*) - 1.006 (t -
 # t*))/(2501 + 1.86 t - 4.186 t*), with Bolton's saturation over liquid water, so that below 0 °C the bulb is
-# supercooled. Unlike Stull's fit it depends on the pressure and is the temperature itself in saturated air. Returns
-# BADAL_ERR_INVALID_HUMIDITY for a relative humidity outside (0, 100], BADAL_ERR_INVALID_TEMPERATURE for a temperature
-# that is not finite, at or below absolute zero, or above 814 °C, and BADAL_ERR_INVALID_PRESSURE for a pressure that is
-# not finite or not above the saturation vapour pressure.
+# supercooled. Unlike Stull's fit it depends on the pressure and is the temperature itself in saturated air. The air may
+# be hotter than water boils, as in a sauna: the bulb is below that. Returns BADAL_ERR_INVALID_HUMIDITY for a relative
+# humidity outside (0, 100], BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not finite, at or below absolute
+# zero, or above 1075 °C, BADAL_ERR_INVALID_PRESSURE for a pressure that is not finite or not above the air's own vapour
+# pressure, and BADAL_ERR_COMPUTATION where the equation does not settle, which only a pressure under 1e-270 Pa can do.
 fn badal_wet_bulb_temperature_psychrometric(temp_celsius: f64, humidity_percent: f64, pressure_pa: f64, out,
   err: *BadalError): i64 {
     if ((humidity_percent > 0.0 && humidity_percent <= 100.0) == 0) {
@@ -288,47 +315,45 @@ fn badal_wet_bulb_temperature_psychrometric(temp_celsius: f64, humidity_percent:
     var of: f64[24];
     var t: *BadalTd = _badal_td_at(&of, _BADAL_BULB_TEMPERATURE);
     var full: *BadalTd = _badal_td_at(&of, _BADAL_BULB_VAPOUR);
-    _badal_td_set(t, temp_celsius);
-    _badal_saturation_td(full, t);
-    if (f64_is_finite(pressure_pa) == 0 || _badal_td_lt_d(full, pressure_pa) == 0) {
-        var text: f64 = _badal_td_round(full);
-        return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE,
-          "{} Pa must be finite and above the saturation vapor pressure {} Pa",
-          load64(&pressure_pa), load64(&text));
-    }
-    if (humidity_percent == 100.0 || full.h == 0.0) {
-        store64(out, load64(&temp_celsius));
-        return BADAL_ERR_NONE;
-    }
-    var rest: *BadalTd = _badal_td_at(&of, _BADAL_BULB_REST);
-    var ratio: *BadalTd = _badal_td_at(&of, _BADAL_BULB_RATIO);
-    var short: *BadalTd = _badal_td_at(&of, _BADAL_BULB_DEFICIT);
-    var heat: *BadalTd = _badal_td_at(&of, _BADAL_BULB_HEAT);
     var vapour: BadalTd;
     var dry: BadalTd;
-    _badal_td_add_d(&of + _BADAL_BULB_OVER, &_BADAL_TD_MAGNUS_B, temp_celsius);
-    _badal_td_set(&of + _BADAL_BULB_PRESSURE, pressure_pa);
-    _badal_td_rsub_d(rest, pressure_pa, full);
+    _badal_td_set(t, temp_celsius);
+    _badal_saturation_td(full, t);
     _badal_td_mul_d(&vapour, full, humidity_percent);
     _badal_td_div_d(&vapour, &vapour, 100.0);
     _badal_td_rsub_d(&dry, pressure_pa, &vapour);
-    _badal_td_div(ratio, &vapour, &dry);
-    _badal_td_sum_dd(short, 100.0, -humidity_percent);       # W_s(t) - w = P (e_s - e)/((P - e_s)(P - e))
-    _badal_td_div_d(short, short, 100.0);
-    _badal_td_mul(short, short, full);
-    _badal_td_mul_d(short, short, pressure_pa);
-    _badal_td_div(short, short, rest);
-    _badal_td_div(short, short, &dry);
-    _badal_td_mul(heat, ratio, _badal_ashrae(0));
+    if (f64_is_finite(pressure_pa) == 0 || dry.h <= 0.0) {
+        var text: f64 = _badal_td_round(&vapour);
+        return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE, "{} Pa must be finite and above the vapor pressure {} Pa",
+          load64(&pressure_pa), load64(&text));
+    }
+    if (humidity_percent == 100.0 || full.h / pressure_pa < f64_abs(temp_celsius) * _BADAL_BULB_SAME) {
+        store64(out, load64(&temp_celsius));
+        return BADAL_ERR_NONE;
+    }
+    var factor: *BadalTd = _badal_td_at(&of, _BADAL_BULB_FACTOR);
+    var lack: *BadalTd = _badal_td_at(&of, _BADAL_BULB_LACK);
+    var heat: *BadalTd = _badal_td_at(&of, _BADAL_BULB_HEAT);
+    _badal_td_add_d(&of + _BADAL_BULB_OVER, &_BADAL_TD_MAGNUS_B, temp_celsius);
+    _badal_td_set(&of + _BADAL_BULB_PRESSURE, pressure_pa);
+    _badal_td_copy(&of + _BADAL_BULB_AIR, &vapour);
+    _badal_td_div(heat, &vapour, &dry);
+    _badal_td_mul(heat, heat, _badal_ashrae(0));
     _badal_td_mul(heat, heat, _badal_ashrae(3));
     _badal_td_add(heat, heat, _badal_ashrae(2));
+    _badal_td_mul_d(factor, _badal_ashrae(0), pressure_pa);
+    _badal_td_div(factor, factor, &dry);
+    _badal_td_sum_dd(lack, 100.0, -humidity_percent);
+    _badal_td_div_d(lack, lack, 100.0);
     var d: BadalTd;
     var got: f64[6];
     _badal_td_set(&d, 0.0);
     _badal_bulb_equation(&of, &d, &got);                 # one step of Newton's from the dry bulb
     _badal_td_div(&d, &got, &got + 24);
     _badal_td_neg(&d, &d);
-    if (_badal_td_lt(&d, &of + _BADAL_BULB_OVER) == 0) { _badal_td_mul_d(&d, &of + _BADAL_BULB_OVER, 0.5); }
+    if (_badal_td_lt(&d, &of + _BADAL_BULB_OVER) == 0 || (d.h > 0.0) == 0) {
+        _badal_td_mul_d(&d, &of + _BADAL_BULB_OVER, 0.5);
+    }
     if (_badal_td_root(&d, &_badal_bulb_equation, &of, &of + _BADAL_BULB_OVER, &d) == 0) {
         return _badal_fail(err, BADAL_ERR_COMPUTATION, "the wet bulb's equation did not settle", 0, 0);
     }

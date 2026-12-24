@@ -4,6 +4,11 @@
 # function reads what serde_json reads. Both return BADAL_ERR_NONE or the code of what went wrong, and change their
 # output only when they succeed. (falak's and brahmanda's src/json.cyr.)
 #
+# In three things a read is not serde_json's. A field the type does not have is passed over, but it has to be sound JSON
+# like the rest: half of a surrogate pair ("\ud800") or a byte that is not UTF-8 in its text, or a nesting past bayan's
+# limit, refuses the document. A count of 2^63 or more is refused (_BADAL_USIZE_MAX). And an f32 is the one nearest to
+# the number as it is written (_badal_json_f32), where serde_json rounds it to an f64 first.
+#
 # bayan reads a document with one call inside another for each level of nesting, 128 at the most, whatever the document
 # is of: that takes up to 116 KB of stack, which a thread that reads JSON from outside has to have.
 
@@ -82,9 +87,9 @@ fn _badal_json_put_option(out: *BadalBuf, some, x: f64): i64 {
 #     var kind = _badal_json_int(&r, _badal_json_field(&r, v, 4, "precip_type"), 0, 255);
 #     if (_badal_json_close(&r) == BADAL_ERR_NONE) { … fill the output … }
 
-# A document being read. `code` is the first failure's, `err` the caller's record for its message, and `name` the field
-# last looked up.
-struct BadalJson { mem: BadalRegion; code; err; name; }
+# A document being read. `code` is the first failure's, `err` the caller's record for its message, `name` the field
+# last looked up, and `doc` where the document's bytes are.
+struct BadalJson { mem: BadalRegion; code; err; name; doc; }
 
 # The region inside `r`, which holds the tree.
 #must_use
@@ -100,6 +105,7 @@ fn _badal_json_open(r: *BadalJson, p, n, err: *BadalError): i64 {
     r.code = BADAL_ERR_NONE;
     r.err = err;
     r.name = "";
+    r.doc = p;
     if (p == 0 || n < 0) { return _badal_json_refuse(r, "no document"); }
     var ps[_JP_STATE_SIZE];
     var keep = JSON_OPT_KEEP_DUPLICATES | JSON_OPT_KEEP_OUT_OF_RANGE;        # serde minds them only in fields it reads
@@ -191,10 +197,84 @@ fn _badal_json_option(r: *BadalJson, v, i, name: cstring): (i64, f64) {
     return (1, _badal_json_f64(r, node));
 }
 
-# The node `v` as an f32's bits: a JSON number, rounded to an f64 and that to the f32, as serde has it. One past the
-# f32s is an infinity.
+# The node `v` as an f32's bits: the f32 nearest to the number as it is written, so that every f32 a `_to_json` writes
+# is read back. One past the f32s is an infinity, as serde has it.
+#
+# The f64 nearest to the number has the same nearest f32, unless it lies half way between two of them: then the number's
+# own digits say on which side of the f64 it is. (7.038531e-26, one f32's shortest text, is such a number.)
 fn _badal_json_f32(r: *BadalJson, v): i64 {
-    return f32_from(_badal_json_f64(r, v)) & 0xFFFFFFFF;
+    var x: f64 = _badal_json_f64(r, v);
+    var bits = load64(&x);
+    var exponent = (bits >> 52) & 0x7FF;
+    var half = 28;                                       # the bit of x that is half an f32's last one
+    if (exponent < 897) { half = 925 - exponent; }       # below 2^-126 the f32s are 2^-149 apart
+    if (half > 52 || exponent > 1150) { return f32_from(x) & 0xFFFFFFFF; }     # under 2^-150, or past the f32s
+    var digits = (bits & 0xFFFFFFFFFFFFF) | 0x10000000000000;
+    var at = bayan_json_v_num_pos(v);
+    if ((digits & ((2 << half) - 1)) == (1 << half) && at >= 0) {
+        bits = bits + _badal_json_side(r.doc + at, bayan_json_v_num_len(v), digits >> half, exponent - 1075 + half);
+        store64(&x, bits);
+    }
+    return f32_from(x) & 0xFFFFFFFF;
+}
+
+# On which side of m 2^e the JSON number of the `n` bytes at `p` lies, which m 2^e is the nearest f64 to, signs aside:
+# -1 when it is less, 0 when it is the same, 1 when it is more. m is odd and has 25 bits at the most, and e is from -150
+# to 103, so m 2^e has at most 113 digits.
+#
+# The two differ by no more than one part in 2^53, and no such m 2^e is as near as one part in 2^33 to a power of ten,
+# so their first digits stand at the same place: the digits alone tell, whatever the point and the exponent.
+#must_use
+fn _badal_json_side(p, n, m, e): i64 {
+    var exact[120];                                      # the digits of m 2^e, or of m 5^-e, the last one first
+    var len = 0;
+    while (m > 0) {
+        store8(&exact + len, m % 10);
+        m = m / 10;
+        len = len + 1;
+    }
+    var by = 2;
+    var times = e;
+    if (e < 0) {
+        by = 5;
+        times = 0 - e;
+    }
+    while (times > 0) {
+        var carry = 0;
+        var k = 0;
+        while (k < len) {
+            carry = carry + by * load8(&exact + k);
+            store8(&exact + k, carry % 10);
+            carry = carry / 10;
+            k = k + 1;
+        }
+        if (carry > 0) {
+            store8(&exact + len, carry);
+            len = len + 1;
+        }
+        times = times - 1;
+    }
+    var begun = 0;                                       # 1 past the number's leading zeros
+    while (n > 0 && load8(p) != 101 && load8(p) != 69) {
+        var c = load8(p) - 48;                           # less than 0 for a sign and the point
+        if (c > 0 || (c == 0 && begun == 1)) {
+            var d = 0;
+            if (len > 0) {
+                len = len - 1;
+                d = load8(&exact + len);
+            }
+            if (c < d) { return -1; }
+            if (c > d) { return 1; }
+            begun = 1;
+        }
+        p = p + 1;
+        n = n - 1;
+    }
+    while (len > 0) {
+        len = len - 1;
+        if (load8(&exact + len) != 0) { return -1; }
+    }
+    return 0;
 }
 
 # The node `v` as an integer from `low` to `high`. A number with a point or an exponent is none, whatever its value.

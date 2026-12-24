@@ -87,7 +87,7 @@ PUBLIC = [
     ("EARTH_RADIUS", F(6356766), "The radius that relates geometric and geopotential height (m). U.S. Standard Atmosphere, 1976."),
     ("MAGNUS_A", A, "The factor of Bolton's saturation vapour pressure. Bolton (1980), eq. 10."),
     ("MAGNUS_B", B, "Its offset (°C). Bolton (1980), eq. 10."),
-    ("E_S0", E0, "Its value at 0 °C (Pa). Bolton (1980), eq. 10."),
+    ("E_S0", E0, "The saturation vapour pressure at 0 °C (Pa). Bolton (1980), eq. 10."),
     ("LATENT_HEAT_0C", LV, "The latent heat of vaporization at 0 °C (J/kg). Bolton (1980), eq. 2."),
     ("R_VAPOR", RV, "The gas constant of water vapour (J/(kg K))."),
     ("EPSILON", EPS, "The ratio of the molar masses of water and dry air."),

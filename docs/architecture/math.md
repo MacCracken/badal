@@ -1,7 +1,8 @@
 # Mathematical Reference
 
 Formulas and coefficients used in badal, with sources. Every result is within 1 ulp of the exact value of its formula here, with each constant
-exactly the decimal printed, unless an expression is given ([ADR 002](../adr/002-one-error-limit.md)).
+exactly the decimal printed, unless an expression is given; [ADR 002](../adr/002-one-error-limit.md) says for which arguments. A NaN argument
+gives a NaN, unless a section or the function's comment says otherwise.
 
 ## Atmosphere
 
@@ -15,11 +16,11 @@ temperature gradient L = dT/dh:
 | 0          | 288.15  | −6.5     | 101 325  |
 | 11 000     | 216.65  | 0.0      | 22 632.040 |
 | 20 000     | 216.65  | +1.0     | 5 474.877 |
-| 32 000     | 228.65  | +2.8     | 868.0187 |
-| 47 000     | 270.65  | 0.0      | 110.9063 |
-| 51 000     | 270.65  | −2.8     | 66.93887 |
-| 71 000     | 214.65  | −2.0     | 3.956420 |
-| 84 852     | 186.946 | 0 (held) | 0.3733836 |
+| 32 000     | 228.65  | +2.8     | 868.0158 |
+| 47 000     | 270.65  | 0.0      | 110.9058 |
+| 51 000     | 270.65  | −2.8     | 66.93853 |
+| 71 000     | 214.65  | −2.0     | 3.956392 |
+| 84 852     | 186.946 | 0 (held) | 0.3733803 |
 
 ```
 T(h) = T_b + L (h − h_b)
@@ -28,8 +29,10 @@ P(h) = P_b × exp(−g (h − h_b) / (R × T_b))   (L = 0)
 ρ(h) = P / (R × T)
 ```
 R = 287.05287 J/(kg·K) (ICAO), g = 9.80665 m/s². Layer-base pressures are
-integrated with these constants and match the US76 tables within 2×10⁻⁵. Those
-tables print 22 632.06 and 5 474.889 Pa, from R*/M₀ = 8314.32/28.9644 = 287.05307.
+integrated with these constants. With the 1976 standard's own
+R*/M₀ = 8314.32/28.9644 = 287.05307 they are 22 632.06, 5 474.889, 868.0187,
+110.9063, 66.93887, 3.956420 and 0.3733836 Pa, at most 9×10⁻⁶ of the value higher.
+Its tables print five digits: 226.32 and 54.748 mb at 11 and 20 km.
 Below sea level the troposphere is extended; above 84.852 km the top layer is
 held isothermal.
 
@@ -43,6 +46,7 @@ Exact inverse of P(h) in the layer whose base pressure brackets P:
 h = h_b + (T_b (P/P_b)^(−L R / g) − T_b) / L    (L ≠ 0)
 h = h_b − (R T_b / g) ln(P / P_b)              (L = 0)
 ```
+P = 0 is at +∞, the limit; a negative P has no altitude (NaN).
 
 ### Density Altitude
 The ISA altitude whose density equals ρ = P / (R T) of the actual (dry) air,
@@ -51,6 +55,7 @@ inverted exactly per layer (ρ is monotone in h):
 ρ/ρ_b = (T/T_b)^(n − 1), n = −g/(L R)   →  T = T_b (ρ/ρ_b)^(1/(n − 1))   (L ≠ 0)
 ρ/ρ_b = exp(−g (h − h_b)/(R T_b))                                         (L = 0)
 ```
++∞ for P = 0; −∞ at T = 0 K; a NaN for P < 0 or T < 0 K.
 (The pilot rule DA ≈ PA + 36.6 m/°C × (T − T_ISA) is 6% high at 1013 hPa / 37 °C.)
 
 ### Air Density (Ideal Gas Law)
@@ -75,17 +80,22 @@ Source: Bolton, D. (1980). "The Computation of Equivalent Potential Temperature.
 γ = a × T / (b + T) + ln(RH / 100)
 T_d = b × γ / (a - γ) = b (x + a T) / (a b - x),   x = ln(RH/100) (T + b)   [°C]
 ```
-Uses same Bolton coefficients as saturation VP for consistency.
+Uses same Bolton coefficients as saturation VP for consistency. Below −243.5 °C,
+where e_s is 0, there is none; at −243.5 °C it is −243.5 °C, the limit for any RH.
 
 ### Mixing Ratio
 ```
 w = 0.622 × e / (P - e)   [kg/kg]
 ```
++∞ at e = P, air that is all vapour; a NaN for e > P, or without air (e = P = 0).
 
 ### Specific Humidity
 ```
 q = 0.622 × e / (P - 0.378 × e)   [kg/kg]
 ```
++∞ where P − 0.378 e = 0; a NaN where that is below 0, or without air. Both ratios are
+worked out as 311 e/(500 P − 500 e) and 311 e/(500 P − 189 e), whose denominators are
+exact.
 
 ### Heat Index — NWS Algorithm
 Evaluated in °F (T) and % (RH), then converted to °C:
@@ -106,7 +116,10 @@ Evaluated in °F (T) and % (RH), then converted to °C:
    minus ((13 − RH)/4) √((17 − |T − 95|)/17) if RH < 13 % and 80 ≤ T ≤ 112 °F;
    plus ((RH − 85)/10) ((87 − T)/5) if RH > 85 % and 80 ≤ T ≤ 87 °F.
 
-Matches the NWS heat index chart within 1 °F (regression error ±1.3 °F).
+Matches the [NWS heat index chart](https://www.weather.gov/images/safety/heatindexchart-650-2024.jpg)
+within 1 °F in 132 of its 135 cells (regression error ±1.3 °F). In the other three the
+chart is lower, by 1.8 °F at 80 °F / 95 %, 2.3 °F at 80 °F / 100 % and 1.04 °F at
+82 °F / 100 %: it leaves out the adjustment for RH > 85 %.
 
 Source: NOAA/NWS WPC, "The Heat Index Equation"; Rothfusz, L.P. (1990), NWS
 Southern Region Technical Attachment SR 90-23.
@@ -118,8 +131,22 @@ W = ((2501 − 2.326 t*) W_s(t*) − 1.006 (t − t*)) / (2501 + 1.86 t − 4.18
 W_s(t*) = 0.621945 e_s(t*) / (P − e_s(t*)),   W = 0.621945 e / (P − e)
 ```
 The root itself, by Newton's method inside a bracket. Exact at 100 % RH;
-30 °C / 50 % / 1013 hPa → 22.0 °C. Above 814.9 °C the balance can have more than
-one root, or none, so temperatures over 814 °C are refused.
+30 °C / 50 % / 1013 hPa → 22.0 °C; 100 °C / 10 % / 1013 hPa, a sauna → 51.6 °C. The
+air may be hotter than water boils at P, as long as its own vapour pressure e is
+below P.
+
+For t < t₀ = 2501/2.326 = 1075.2 °C, RH < 100 % and P > e the balance has exactly one
+root below t₀, and it is below t: the bulb. Let
+```
+H(x) = (2501 − 2.326 x) (W_s(x) − W) + (1.006 + 1.86 W) (x − t),
+```
+which is 0 at the bulb. H is below 0 at −243.5 °C, and above 0 at t, or just under the
+point where water boils if that is lower. Where x < t₀ and H′(x) ≤ 0,
+2.326 (W_s(x) − W) > 1.006 + 1.86 W, so H(x) > (1.006 + 1.86 W)(t₀ − t) ≥ 0. H rises at
+every root there, then, and there is only one. Another may lie above t₀, where the latent
+heat is negative and nothing evaporates: at 800 °C, 1 % and 3e9 Pa the bulb is 735.1 °C
+and the other 1309.7. For t past t₀ there may be several, or none, and temperatures over
+1075 °C are refused.
 
 Source: ASHRAE Handbook — Fundamentals, ch. 1 (Psychrometrics).
 
@@ -130,10 +157,14 @@ Tw ≈ T × atan(0.151977 × (RH + 8.313659)^0.5)
      + 0.00391838 × RH^1.5 × atan(0.023101 × RH) - 4.686035
 ```
 
-Fitted at 101.325 kPa for RH 5–99 % and T −20…50 °C (MAE ≈ 0.3 °C);
-20 °C / 50 % → 13.7 °C.
+Fitted at 101.325 kPa for RH 5–99 % and T −20…50 °C, "except for situations having
+both low humidity and cold temperature", with errors of −1 to 0.65 °C and a mean
+absolute error under 0.3 °C; 20 °C / 50 % → 13.7 °C. In air both cold and dry it can
+come out above the temperature itself: −20 °C / 5 % → −17.6 °C, where the balance
+above gives −21.6 °C (`badal_wet_bulb_temperature_psychrometric`).
 
-Source: Stull, R. (2011). "Wet-Bulb Temperature from Relative Humidity and Air Temperature." *J. Appl. Meteor. Climatol.*, 50(11), 2267–2269.
+Source: Stull, R. (2011). "Wet-Bulb Temperature from Relative Humidity and Air Temperature." *J. Appl. Meteor. Climatol.*, 50(11), 2267–2269; its range and errors as
+[NCL](https://www.ncl.ucar.edu/Document/Functions/Contributed/wetbulb_stull.shtml) quotes them.
 
 ## Pressure
 
@@ -148,8 +179,9 @@ Assumes constant T through the layer. Less accurate than ISA for large altitude 
 P_sl = P_station × exp(g × h / (R × T_mv)),   T_mv = T_station + 0.0065 × h / 2
 ```
 Hypsometric equation over a fictitious column at its mean temperature
-(WMO-No. 8, 2018, §3.7.2, without the humidity term e_s·C_h). WMO has not
-standardized a single reduction method for high stations.
+(WMO-No. 8, 2018, §3.7.2, without the humidity term e_s·C_h). WMO gives it for
+stations below 750 m, and has not standardized a single reduction method for high
+stations; the function takes any height. A NaN for T_mv ≤ 0 K.
 
 ### Altimeter Setting (QNH)
 Defined through the ICAO standard atmosphere, independent of actual temperature:
@@ -157,11 +189,13 @@ Defined through the ICAO standard atmosphere, independent of actual temperature:
 QNH = P_ISA(PA(P_station) − h_field)
     = (P^n + P₀^n × L × h / T₀)^(1/n),   n = L R / g = 0.190263
 ```
-An altimeter set to QNH reads the field elevation on the ground.
+An altimeter set to QNH reads the field elevation on the ground. 0 for a station
+pressure of 0, whose altitude is infinite, and a NaN below it.
 
 Source: WMO-No. 8 Part II ch. 2; NWS altimeter-setting formula
 (n = 0.190284, T₀ = 288 K), which first takes 0.3 hPa off the station's pressure
-and is so 0.27 to 0.30 hPa lower.
+and is so lower: at a QNH of 1013.25 hPa by 0.30 hPa at sea level, 0.27 at 1700 m
+and 0.25 at 3000 to 4000 m.
 
 ### Pressure Gradient Force
 ```
@@ -242,7 +276,8 @@ Bolton e_s. 0 °C / 1000 hPa → 6.47 K/km.
 dT/d(ln P) = (R_d T + L_v r_s) / (c_p + L_v² r_s / (R_v T²))   (= Γ_m R_d T / g)
 ```
 Solved by its Taylor series of degree 40 in ln P, multiplied out so that it has no
-pole where P = e_s; the last term sets the step, which is then held to the equation. A path that comes to its own
+pole where P = e_s; the last two terms, neither above 2⁻¹⁵⁰ of the temperature, set
+the step, which is then held to the equation. A path that comes to its own
 saturation vapour pressure is refused. 293 K at 1000 hPa → 264.42 K at 500 hPa.
 A surface parcel follows the dry adiabat to the exact LCL, then this curve
 (`badal_parcel_temperature`); the surface-based lifted index uses it at 500 hPa.
@@ -253,9 +288,11 @@ CAPE = R_d ∫_{ln P_EL}^{ln P_LFC} max(T_p − T_e, 0) d ln P
 CIN  = −R_d ∫_{ln P_LFC}^{ln P_sfc} min(T_p − T_e, 0) d ln P
 ```
 T_e is linear in ln P between levels; the parcel follows the pseudo-adiabat's
-series above the LCL. The LFC (first upward crossing at or above the LCL) and EL
-(last downward crossing) are roots of those series, and the areas between
-crossings are the series' integrals, term by term.
+series above the LCL. The LFC is the LCL if the parcel is warmer than its
+surroundings there, or else the first upward crossing above it. The EL is the last
+level from which the parcel is cooler up to the sounding's top; there is none, and
+CAPE runs to the top, when it is warmer there. The crossings are roots of those
+series, and the areas between them the series' integrals, term by term.
 No virtual-temperature correction.
 
 ### CAPE (simplified single-layer)
@@ -285,8 +322,14 @@ solve T(P) = T_d(P) for P_LCL;   z_LCL = (T₀ − T_LCL) c_p / g
 ```
 Solved in logarithms for the drop T₀ − T_LCL, whose terms do not cancel near
 saturation; above 1000 K for T_LCL itself. A dew point at or below −243.5 °C, where
-e_s is 0, has none. Agrees with Bolton (1980) T_L = 1/(1/(T_d − 56) + ln(T/T_d)/800) + 56 within
-0.03 K and with MetPy `lcl` (1000 hPa, 30/20 °C → 864.8 hPa, 17.68 °C).
+e_s is 0, has none. A dew point at or above the temperature is taken as the
+temperature: the parcel is saturated and its LCL is where it starts, unless that
+temperature is at or below −243.5 °C or its e_s is not below the pressure.
+
+Agrees with Bolton (1980), T_L = 1/(1/(T_d − 56) + ln(T/T_d)/800) + 56, within 0.03 K
+for 0 to 45 °C and a spread of up to 20 °C, and within 0.05 K for one of up to 40 °C.
+In colder, drier air the fit is further off: 0.17 K at −35/−75 °C. MetPy's `lcl` has the
+same 864.8 hPa and 17.68 °C for 1000 hPa and 30/20 °C.
 
 ### Cloud Base / LCL Approximation
 ```
@@ -345,7 +388,9 @@ Assumes standard lapse rate (6.5°C/km). Returns 0 if surface ≤ 0°C.
 ```
 δ ≈ -23.44° × cos(2π/365 × (day + 10))   [rad]
 ```
-Approximation accurate to ±1°.
+Good to about 1°: against the sun's apparent declination at 12 h UT (Meeus,
+*Astronomical Algorithms*, ch. 25) within 1.08° in 2021 to 2028, worst in early March and
+mid October, and within 0.21° in the 15 days either side of a solstice.
 
 ### Hour Angle
 ```
@@ -365,6 +410,8 @@ R_a = (24·60/π) G_sc d_r [ω_s sin φ sin δ + cos φ cos δ sin ω_s]   [MJ m
 d_r = 1 + 0.033 cos(2πJ/365),  δ = 0.409 sin(2πJ/365 − 1.39),  ω_s = arccos(−tan φ tan δ)
 ```
 G_sc = 0.0820 MJ m⁻² min⁻¹. Example 8 (20°S, J = 246): 32.2 MJ m⁻² day⁻¹.
+A NaN for a latitude past a pole, as for the length of the day, sunrise and sunset,
+which give one for such a declination too.
 
 ### Daily Clear-Sky Insolation
 ```
@@ -372,7 +419,9 @@ Q = ∫_{−ω_s}^{ω_s} G_sc d_r τ^{m(z)} cos z (1440 / 2π) dω
 m(z) = 1 / (cos z + 0.50572 (96.07995° − z)^−1.6364)     (Kasten & Young 1989)
 ```
 No closed form for τ < 1; [0, ω_s] is halved until a 20-point Gauss-Legendre rule
-and that of its halves agree to 2⁻⁶⁴, and doubled. τ = 1 is R_a itself.
+and that of its halves agree to 2⁻⁶⁴, and doubled. τ = 1 is R_a itself. z is held to
+the horizon: past 90° m is that of 90°, 37.92. An angle below 0 counts as |z|. A NaN for
+a latitude past a pole.
 
 ### Clear-Sky Solar Irradiance
 ```
@@ -399,19 +448,20 @@ F = ε × σ × T⁴   [W/m²]
 ```
 R_net = (1 - α) × S_in + L_down - L_up   [W/m²]
 ```
-α = albedo. Positive = warming, negative = cooling.
+α = albedo. Positive = warming, negative = cooling. An infinite flux gives the
+formula's infinity.
 
 ### Diurnal Temperature Range (simplified)
 ```
 ΔT ≈ R_net × Δt / (ρ × c_p × h_mix) × (1 - 0.5 × CF)
 ```
-ρ = 1.225 kg/m³, c_p = 1005 J/(kg·K), h_mix = 1000 m, Δt = 6 hr.
+ρ = 1.225 kg/m³, c_p = 1005 J/(kg·K), h_mix = 1000 m, Δt = 6 hr. 0 for R_net ≤ 0.
 
 ### Radiative Equilibrium Temperature
 ```
 T_eq = (S × (1 - α) / (4σ))^0.25   [K]
 ```
-Earth: T_eq ≈ 255 K (actual ~288 K due to greenhouse effect).
+Earth: T_eq ≈ 255 K (actual ~288 K due to greenhouse effect). 0 for S ≤ 0 or α ≥ 1.
 
 ## Mesoscale
 
@@ -426,7 +476,8 @@ Positive = sea breeze (onshore), negative = land breeze (offshore).
 ```
 d = V × t × 0.5   [m]
 ```
-Front advances at roughly half the breeze speed. Convert to km: d/1000.
+Front advances at roughly half the breeze speed. Convert to km: d/1000. 0 for a speed
+or a time at or below 0: a land breeze, whose V is below 0, brings no front inland.
 
 ### Katabatic / Anabatic Wind
 ```
@@ -450,7 +501,9 @@ Positive = upvalley (day), negative = downvalley (night). Peak upvalley at 15:00
 
 Uses the population exponent of Oke (1973); his own clear-night fit is
 ΔT = P^0.27 / (4.04 ū^0.56) (eq. 3), ≈ 10 °C for 10⁶ people at 1 m/s, where
-this heuristic gives ≈ 3 °C.
+this heuristic gives ≈ 3 °C. The power of P is the same, so his is as many times more
+for a town as for a city: 3.4 times at 1 m/s, and 2.8 to 4.4 times from 0.5 to 10 m/s.
+0 for a population at or below 0.
 
 Source: Oke, T.R. (1973). "City size and the urban heat island." *Atmospheric Environment*, 7(8), 769–779.
 
@@ -471,14 +524,21 @@ fBm = that of hisab's `fbm_2d(perlin_2d)`, 4 octaves, lacunarity 2, gain 0.5, on
 
 ## Severe Weather
 
+Each index is 0, not the product, where a factor (CAPE, helicity, and for the DCP
+the shear or the mean wind) is at or below 0. A storm that turns the other way, as a
+left-moving one or most south of the equator, has a helicity below 0: give its size.
+
 ### Supercell Composite Parameter (SCP)
 ```
 SCP = (muCAPE / 1000) × (ESRH / 50) × (EBWD / 20 m/s)
 ```
-EBWD term: 0 below 10 m/s, 1 above 20 m/s. SCP > 1 favors supercells, > 4
-significant supercells. (SPC's current page adds a muCIN term, −40/muCIN.)
+EBWD term: 0 below 10 m/s, 1 above 20 m/s. SCP > 1 favors supercells (Thompson et
+al. 2003). ESRH is the effective helicity. A 0–3 km helicity has the divisor 100
+(Thompson et al. 2003, eq. 3), so halve it first: CAPE 2000, 20 m/s and 150/2 give 3.0.
+(SPC's current page adds a muCIN term, −40/muCIN.)
 
-Source: SPC mesoanalysis help, "Supercell Composite Parameter"; Thompson et al. (2004).
+Source: [SPC mesoanalysis help, "Supercell Composite Parameter"](https://www.spc.noaa.gov/exper/mesoanalysis/help/help_scp.html);
+Thompson et al. (2004); Thompson et al. (2003) for the 0–3 km form.
 
 ### Significant Tornado Parameter (STP, fixed layer)
 ```
@@ -488,8 +548,10 @@ LCL term: 1 below 1000 m, 0 above 2000 m. BWD term: 0 below 12.5 m/s,
 capped at 1.5 above 30 m/s. STP > 1 favors significant (EF2+) tornadoes.
 (SPC's current page adds a CIN term, (200 + sbCIN)/150.)
 
-Source: SPC mesoanalysis help, "Significant Tornado Parameter (fixed layer)";
-Thompson et al. (2003, 2012).
+Source: [SPC mesoanalysis help, "Significant Tornado Parameter (fixed layer)"](https://www.spc.noaa.gov/exper/mesoanalysis/help/help_stor.html);
+Thompson et al. (2012), whose divisors and limits these are. Thompson et al. (2003),
+eq. 4, introduced the parameter with other divisors (CAPE/1000, SRH/100,
+(2000 − LCL)/1500) and no limits.
 
 ### Derecho Composite Parameter (DCP)
 ```
@@ -498,7 +560,10 @@ DCP = (DCAPE / 980) × (MUCAPE / 2000) × (shear₀₋₆ₖₘ / 20 kt) × (mea
 1 kt = 1852/3600 m/s: 20 kt = 10.29 m/s, 16 kt = 8.23 m/s. `badal_derecho_composite` takes the DCAPE term
 as 1. DCP > 2 favors derecho development.
 
-Source: SPC mesoanalysis help, "Derecho Composite Parameter" (Evans & Doswell 2001 dataset).
+Source: [SPC mesoanalysis help, "Derecho Composite Parameter"](https://www.spc.noaa.gov/exper/mesoanalysis/help/help_dcp.html),
+made on the 113 derechos of Evans & Doswell (2001), whose paper has no such index. The
+threshold: NWS Warning Decision Training Division,
+[severe wind](https://training.weather.gov/wdtd/courses/rac/documentation/infographic-wind.pdf).
 
 ### Bulk Richardson Number (BRN)
 ```
@@ -511,7 +576,10 @@ BRN 10–45: supercells. < 10: too much shear. > 45: multicell (insufficient she
 ```
 EHI = (CAPE × SRH) / 160000
 ```
-EHI > 1: tornado possible. EHI > 2: significant tornado likely.
+EHI 1 to 2: supercells and tornadoes possible. From 2.5: supercell tornadoes more
+likely. From 3: strong tornadoes (F2 and F3) possible. The thresholds are not settled.
+
+Source: [NWS Louisville, "Severe Weather Indices"](https://www.weather.gov/lmk/indices).
 
 ## Cross-Crate Bridges
 
@@ -525,8 +593,18 @@ f_rN = (p_a/p_r) (T/T₀)^(−½) (9 + 280 h exp{−4.170 [(T/T₀)^(−⅓) −
 h = h_r (p_sat/p_r) / (p_a/p_r),  p_sat/p_r = 10^C,  C = −6.8346 (273.16/T)^1.261 + 4.6151
 ```
 T₀ = 293.15 K, p_r = 101.325 kPa; badal evaluates at p_a = p_r. Matches
-ISO 9613-2 Table 2 to its rounding (20 °C / 70 %: 4.98 dB/km at 1 kHz). The
-standard gives ±10 % for a molar concentration of water vapour of 0.05 to 5 %.
+ISO 9613-2 Table 2 to its rounding (20 °C / 70 %: 4.98 dB/km at 1 kHz).
+
+The standard's own accuracy (clause 7), for 40 Hz to 1 MHz at one atmosphere, by the
+molar concentration of water vapour:
+
+| Water vapour | Accuracy | Air temperature |
+|---|---|---|
+| 0.05 to 5 % | ±10 % | −20 to 50 °C |
+| 0.005 to 0.05 %, and over 5 % | ±20 % | −20 to 50 °C |
+| under 0.005 % | ±50 % | over −73 °C |
+
+It gives none for other air.
 
 Source: ISO 9613-1:1993, *Acoustics — Attenuation of sound during propagation
 outdoors — Part 1: Calculation of the absorption of sound by the atmosphere*.
@@ -572,7 +650,9 @@ u' =  u cos(fΔt) + v sin(fΔt)
 v' = −u sin(fΔt) + v cos(fΔt)
 ```
 Speed is conserved at any Δt (forward Euler grows it by √(1 + (fΔt)²) per step).
-An angle fΔt of 2⁴⁰ rad or more is refused.
+Every finite latitude and time has an answer: from 2⁴⁰ rad on, and where the two terms
+of a component cancel to less than 2⁻⁸⁰ of themselves, the sine and the cosine are
+worked out in 320 to 2,560 bits (`src/wide.cyr`).
 
 ### Pressure Gradient Forcing
 ```
@@ -587,10 +667,40 @@ ET₀ = (0.408 Δ (R_n − G) + γ (900 / (T + 273)) u₂ (e_s − e_a))
       / (Δ + γ (1 + 0.34 u₂))   [mm/day]
 γ = 0.665×10⁻³ P   [kPa/°C], P in kPa (FAO-56 eq. 8)
 ```
-Δ is the slope of the Bolton e_s curve (within 1% of FAO-56 eq. 13 at 5–35 °C).
+Δ is the slope of the Bolton e_s curve (within 1% of FAO-56 eq. 13 at 5–35 °C). Not
+below 0. The wind is that at 2 m; one below 0 counts as calm, and an unknown one, a NaN,
+gives a NaN.
 
 Source: Allen, R.G. et al. (1998). *Crop evapotranspiration*, FAO Irrigation
 and Drainage Paper 56.
+
+### Open Water Evaporation — Penman's wind function
+```
+E = 2.6 (1 + 0.54 u₂) (e_s − e_a)   [mm/day], e in kPa
+```
+u₂ is the wind at 2 m (m/s). A wind at 10 m has to be brought down first, by FAO-56
+eq. 47, u₂ = 4.87 u_z / ln(67.8 z − 5.42): at 20 °C and 50 %, 5 m/s at 10 m is 3.74 m/s
+at 2 m and gives 9.17 mm; taken as it is, it gives 11.24.
+
+Source: Penman, H.L. (1948). The paper itself was not read; the numbers are those of
+later restatements.
+
+### Surface Energy Balance
+```
+R = G + H + LE,   G = g R,   H = B LE        LE = (1 − g) R / (1 + B)
+```
+g = ground fraction, held to [0, 1]; B = Bowen ratio. At −1 or below there is no such
+split, and B is taken as 0, as a NaN is. An infinite B is a surface with nothing to
+evaporate: LE = 0 and H = (1 − g) R.
+
+### Turbulent Heat Fluxes (bulk transfer)
+```
+H  = ρ c_p C V (T_s − T_a)                      [W/m²]
+LE = ρ L_v C V m 0.622 (e_s(T_s) − e_a) / P     [W/m²], ρ = P / (R T_a), not below 0
+```
+C = 0.003, c_p = 1005 J/(kg·K), L_v = 2.45×10⁶ J/kg, m = the share of the surface that
+is wet, held to [0, 1]. A wind below 0 is calm and a NaN gives a NaN. LE is 0 at 0 Pa,
+where there is no air, though the pressure cancels in the formula.
 
 ### Convective Heat Transfer — Jürges
 ```

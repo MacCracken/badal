@@ -8,7 +8,7 @@
 include "tests/functions.cyr"
 include "lib/assert.cyr"
 
-const DIGEST = -3871144714478710263;
+const DIGEST = 2062211858119427672;
 const ROWS = 200;                                         # for each function
 
 var state = 0x2545F4914F6CDD1D;
@@ -57,6 +57,89 @@ fn counted(name: cstring): (i64, i64, i64) {
 # The bits of x.
 fn load64_of(x: f64): i64 { return load64(&x); }
 
+# What each argument of a function that refuses most numbers has to be, a letter each: k a temperature in kelvin, c one
+# in °C, p a pressure, r a percentage, d a dew point in kelvin, l and t the 13 pressures and temperatures of a sounding,
+# n a count, o a number above 0, s a share of 1, and a dot anything. Empty for one that refuses little.
+fn kinds(name: cstring): cstring {
+    if (streq(name, "badal_sounding_cape_cin") == 1) { return ".dlllllllllllllttttttttttttt"; }
+    if (streq(name, "badal_atmospheric_state_new") == 1) { return "kpr."; }
+    if (streq(name, "badal_lifting_condensation_level_exact") == 1) { return "ccp"; }
+    if (streq(name, "badal_lcl_near_saturation") == 1) { return "ccp"; }
+    if (streq(name, "badal_wet_bulb_temperature_psychrometric") == 1) { return "crp"; }
+    if (streq(name, "badal_wet_bulb_near_saturation") == 1) { return "crp"; }
+    if (streq(name, "badal_moist_adiabat_temperature") == 1) { return "kpp"; }
+    if (streq(name, "badal_parcel_temperature") == 1) { return "ccpp"; }
+    if (streq(name, "badal_lifted_index_from_surface") == 1) { return "ccpc"; }
+    if (streq(name, "badal_lifted_index_near_parcel") == 1) { return "ccpc"; }
+    if (streq(name, "badal_penman_monteith_et0") == 1) { return "kpr..."; }
+    if (streq(name, "badal_open_water_evaporation") == 1) { return "kpr."; }
+    if (streq(name, "badal_latent_heat_flux") == 1) { return "kprk.."; }
+    if (streq(name, "badal_grid_config") == 1) { return "kp"; }
+    if (streq(name, "badal_ground_heat_flux") == 1) { return "kkoo"; }
+    if (streq(name, "badal_radiative_cooling") == 1) { return "kks"; }
+    if (streq(name, "badal_atmospheric_grid") == 1) { return "nno"; }
+    if (streq(name, "badal_apply_pressure_gradient") == 1) { return "ppppoo..."; }
+    return "";
+}
+
+# A number from low up to high, evenly.
+fn between(low: f64, high: f64): i64 {
+    return load64_of(low + (high - low) * f64_from((bits() >> 20) & 0xFFFFFFFF) / 4294967296.0);
+}
+
+# An argument of a kind: one that weather has, or, when `any` is 1, for what must be above 0 one of any size, for the
+# rest what it was.
+fn fit(kind, was, any): i64 {
+    if (kind == 110) { return load64_of(f64_from((bits() >> 20) & 15)); }                       # n
+    if (kind == 46) { return was; }                                                              # .
+    if (any == 1) {
+        if (kind == 99 || kind == 114 || kind == 115) { return was; }                            # c r s
+        was = bits() & 0x7FFFFFFFFFFFFFFF;
+        if (was >= 0x7FF0000000000000) { was = was - 0x4000000000000000; }
+        return was;
+    }
+    if (kind == 107 || kind == 116 || kind == 100) { return between(200.0, 320.0); }             # k t d
+    if (kind == 99) { return between(-60.0, 45.0); }                                             # c
+    if (kind == 112 || kind == 108) { return between(20000.0, 108000.0); }                       # p l
+    if (kind == 114) { return between(0.0, 100.0); }                                             # r
+    if (kind == 115) { return between(0.0, 1.0); }                                               # s
+    return between(0.1, 1000.0);                                                                 # o
+}
+
+# Makes three rows in four of a function's arguments ones that it takes, a third of those of any size: a sounding's
+# pressures fall, some by 1 ulp, and one temperature in four is the lowest level's.
+fn shape(name: cstring, args) {
+    var kind = kinds(name);
+    var n = strlen(kind);
+    var how = (bits() >> 40) & 3;
+    if (n == 0 || how == 0) { return 0; }
+    var i = 0;
+    while (i < n) {
+        store64(args + 8 * i, fit(load8(kind + i), load64(args + 8 * i), how == 1));
+        i = i + 1;
+    }
+    if (n < 28) { return 0; }
+    i = 3;
+    while (i < 15) {                                     # positive f64s are in the order of their bits
+        var p = load64(args + 8 * i);
+        var k = i;
+        while (k > 2 && load64(args + 8 * (k - 1)) < p) {
+            store64(args + 8 * k, load64(args + 8 * (k - 1)));
+            k = k - 1;
+        }
+        store64(args + 8 * k, p);
+        i = i + 1;
+    }
+    while (i < 28) {
+        if (((bits() >> 40) & 3) == 0) { store64(args + 8 * i, load64(args + 120)); }
+        if (i < 27 && ((bits() >> 40) & 15) == 0) {
+            store64(args + 8 * (i - 12), load64(args + 8 * (i - 13)) - 1);
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     fl_poison_enable();                                  # it counts live blocks only then
@@ -67,22 +150,30 @@ fn main(): i64 {
     var out: i64[5];
     var digest = 0xCBF29CE484222325;
     var asked = 0;
+    var refusing = 0;                                    # functions that refuse nearly every row
     var k = 0;
     while (k < known) {
         var own = 0xCBF29CE484222325;
         var r = 0;
+        var taken = 0;
         var at, many, least = counted(names[k]);
         while (r < ROWS && memeq(names[k], "td.", 3) == 0) {
             var i = 0;
             while (i < 28) { args[i] = wild(); i = i + 1; }
             if (at >= 0) { args[at] = load64_of(f64_from(least + (bits() >> 20) % many)); }
+            shape(names[k], &args);
             memset(&out, 0, 40);
             var code = answer(k, &args, &out);
+            taken = taken + (code == 0);
             own = (own ^ code) * 0x100000001B3;
             i = 0;
             while (i < 5) { own = (own ^ out[i]) * 0x100000001B3; own = own ^ (own >> 29); i = i + 1; }
             asked = asked + 1;
             r = r + 1;
+        }
+        if (r > 0 && taken < 40) {
+            println(names[k]);
+            refusing = refusing + 1;
         }
         digest = (digest ^ own) * 0x100000001B3;
         digest = digest ^ (digest >> 29);
@@ -94,6 +185,7 @@ fn main(): i64 {
         k = k + 1;
     }
     assert_gt(asked, 20000, "each function is asked");
+    assert_eq(refusing, 0, "and takes 40 of its rows or more");
     print_num(digest);
     println(" is the digest of the answers");
     assert_eq(digest, DIGEST, "the answers are x86_64's, bit for bit");

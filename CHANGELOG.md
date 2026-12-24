@@ -2,6 +2,162 @@
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-23
+
+An audit of 2.0.0 and its repairs: 123 findings, listed in the [report](docs/audit/2026-12-23-audit.md). No name, argument or error code changed,
+so no caller has to be rewritten. Some answers changed. In weather they are the same f64s as before; what differs is at the edge of a formula's
+range, for a NaN or an infinity, and where terms cancel almost to nothing.
+
+### Answers that changed
+
+| Call | 2.0.0 | 2.0.1 |
+|---|---|---|
+| `badal_pressure_altitude(0)`, `badal_density_altitude(0, 288.15)` | 0 m | +∞ |
+| the same at −5 Pa; `badal_density_altitude(101325, -10)` | 0 m | NaN |
+| `badal_density_altitude(101325, 0)` | 0 m | −∞ |
+| `badal_geopotential_altitude(inf)`, `badal_geometric_altitude(-inf)` | NaN | ±6 356 766 m, the Earth's radius |
+| `badal_density_altitude(168875, 480.25)`, the standard's own P/T | 5.8e-45 m | 0 |
+| `badal_altimeter_setting(0, 0, 288)`, and at −5 Pa | 101325 Pa | 0, and NaN |
+| `badal_potential_temperature(288, 0)` | 0 K | +∞ |
+| `badal_sea_level_correction(95000, 500, -10)`, a mean column below 0 K | 95000 Pa | NaN |
+| `badal_barometric_pressure(29072.9, inf, 0.001)` | NaN | +∞ |
+| `badal_mixing_ratio(101325, 101325)`, and with more vapour than pressure | 0 | +∞, and NaN |
+| `badal_specific_humidity(100000, 37800)`, and past that pole | 8.9e49, and 0 | +∞, and NaN |
+| `badal_mixing_ratio(0, 0)`, `badal_specific_humidity(0, 0)` | 0 | NaN |
+| `badal_dew_point(-250, 50, &out)` | 1, and −250.007 °C | 0, no dew point |
+| `badal_wet_bulb_temperature_psychrometric(100, 10, 101325, …)`, a sauna | `BADAL_ERR_INVALID_PRESSURE` | 51.58 °C |
+| `badal_wet_bulb_temperature_psychrometric(815, 50, 1e9, …)`, and up to 1075 °C | `BADAL_ERR_INVALID_TEMPERATURE` | 735.60 °C |
+| `badal_lifting_condensation_level_exact` for saturated air whose vapour pressure is not below the pressure, 50 °C at 50 hPa | the start | `BADAL_ERR_INVALID_PRESSURE` |
+| the same for saturated air at or below −243.5 °C | the start | `BADAL_ERR_COMPUTATION` |
+| `badal_rain_rate` of a cumulonimbus, or a nimbostratus, with a NaN CAPE | 0, or 1 mm/h | NaN |
+| `badal_snow_liquid_ratio(NaN)`, `badal_snow_accumulation(10, NaN)` | 8 | NaN |
+| `badal_precipitation_type` where it turns on a NaN | rain, drizzle or snow | none |
+| `badal_extraterrestrial_radiation_daily(2, 1)`, past a pole | −43.6 MJ/m² | NaN |
+| `badal_day_length`, `badal_sunrise_sunset` past a pole, (2, 0.4) for the first | 3.0 h | NaN |
+| `badal_net_radiation` for an infinite shortwave or albedo, or a shortwave of 2e300 | NaN | ±∞, or 1.4e300 |
+| `badal_equilibrium_temperature(-1361, 2)`, and `(0, inf)` | 278 K, and NaN | 0 |
+| `badal_heat_index(27.558294644431168, 11.373970298431644)`, exactly 80 °F by Steadman's rule | 26.67 °C | 26.18 °C |
+| `badal_air_mass(5)`, a sun below the horizon | 3.2 | 37.9 |
+| `badal_air_mass(-1.5)` | 14.1 | 12.2, that of 1.5 |
+| `badal_penman_monteith_et0`, `badal_open_water_evaporation`, `badal_sensible_heat_flux`, `badal_latent_heat_flux` with a NaN wind | that of calm air | NaN |
+| `badal_penman_monteith_et0(20, 101325, 50, NaN, 0, 2)`, a NaN radiation in air too cold for vapour | 0 | NaN |
+| `badal_latent_heat_flux` with a NaN wetness, or without air a NaN surface temperature, where nothing evaporates | 0 | NaN |
+| `badal_atmosphere_to_growing_conditions(288.15, 10, NaN)`, the light of a sun whose height is not known | 0 W/m², night's | NaN |
+| `badal_surface_energy_balance(&b, 500, 0.1, inf)`, sensible flux | NaN | 450 W/m² |
+| `badal_apply_coriolis` over 1e18 s | `BADAL_ERR_INVALID_PARAMETER` | the wind |
+| `badal_add_rainfall` where the depth is a NaN | the ground's level | NaN |
+
+### Added
+- **wide**: arithmetic of 320 to 2,560 bits, in 64-bit integers, for the few sums and angles that are past a triple-double. It has no public
+  function, and no ordinary call reaches it ([ADR 004](docs/adr/004-triple-double-evaluation.md)).
+- **tests**: `flush.tcyr`, the golden rows' bits with the host's flush-to-zero mode set, on x86_64, aarch64 and Windows. `records.tcyr`, 408
+  assertions on names, error texts, each record's JSON and what a reader refuses, copies and equality, every cell of the grids, and memory that
+  runs out. `wide.tcyr`. The coupling suite holds each function to the whole field of a grid that is not square.
+- **oracle**: truths for 15 public functions that had none, among them `badal_wind_at_height`, `badal_atmospheric_longwave` and
+  `badal_anabatic_wind`; a full run fails for a public function without one. One row in eight of 19 functions is drawn where the result's terms
+  cancel or its formula changes, and one in 128 has a NaN in one place. A result more than 0.500001 ulp off fails, not only one past 1 ulp. The
+  gates draw arguments from 1e-270 to 1e270 too, the whole range that the limit holds for; they stopped at 1e±60.
+- **scripts**: `toolchain.sh` installs the Cyrius that `cyrius.cyml` pins, for CI, from the release's tarball, held to the sum in
+  `toolchain.sha256`.
+
+### Changed
+- **coupling**: `badal_apply_coriolis` answers every finite latitude and time. It refused an angle of 2⁴⁰ rad or more.
+- **LICENSE** is the text of the GPL, version 3. It was a link.
+- **release**: the assets are the source tarball, the three bundles with their `.deps`, LICENSE and SHA256SUMS. The program that `src/main.cyr`
+  builds is no longer one.
+- **CI**: actions for Node 24; a token that only reads, but in the release job; a push to main no longer cancels the run of the commit before it.
+- **scripts**: `bench-history.sh` writes the benchmark page only for a label that is VERSION. The coverage step asks for 100 %.
+- **ADR 002** says where the limit holds: the range of the quantities on the way, a lifted index closer to 0 than 1e-24 K, the caller's rounding
+  mode and flush-to-zero.
+
+### Fixed
+- **atmosphere**: the altitudes, the density altitude at and below 0 K and the potential temperature at 0 Pa, as in the table (a guard answered with
+  0, which is sea level's altitude → the formula's limit, or a NaN where it has no value). A pressure below 0 keeps 1.1.1's potential
+  temperature of 0. `badal_atmospheric_state_new` tells a negative pressure or humidity by its bits, so a host's flush-to-zero mode does not let
+  −2e-323 through.
+- **pressure**: the altimeter setting and the sea-level correction, as in the table. `badal_pressure_gradient_force(inf, inf)` has the same bits on
+  every target. `badal_barometric_pressure(-5912600.3, 1e-250, 288.15)` is within 1 ulp; it was 414 off (e^x past |x| = 700 dropped its lower
+  words).
+- **moisture**: the psychrometric wet bulb is found wherever ASHRAE's balance has its one root: for any air whose own vapour pressure is below the
+  pressure, and up to 1075 °C. 2.0.0's reason for refusing air over 814 °C, that there may be several roots or none, was wrong: up to 2501/2.326 =
+  1075.2 °C there is one below that temperature, and it is the bulb ([proof](docs/architecture/math.md)). It also settles in air with next to no
+  vapour: some near −237.6 °C, and near −232 °C at a pressure close to the vapour's own, gave `BADAL_ERR_COMPUTATION`. Its pressure error now
+  reads "… above the vapor pressure …", with the air's own.
+- **cloud, stability**: a saturated parcel is held to the same rules as any other, in `badal_lifting_condensation_level_exact` and in
+  `badal_parcel_temperature`, `badal_lifted_index_from_surface` and `badal_sounding_cape_cin`, which stand on it.
+- **stability**: `badal_sounding_cape_cin` always returns. It ran without end for saturated air of 5e-324 K, for air of 1.2e100 to 5e102 K and for
+  ways that cool below some 1e-290 K (no cap on the pieces of a way or of a level → 1,000 of each, and then `BADAL_ERR_COMPUTATION`).
+- **stability**: `badal_lifted_index_from_surface` holds 1 ulp down to an index of 1e-24 K, and `badal_sounding_cape_cin` where the parcel only just
+  grazes its surroundings. An index of 7e-26 K was 5,581 ulp off (the series' last terms were 2⁻¹²⁰ of the temperature → 2⁻¹⁵⁰). CAPE and CIN
+  of a stretch between two levels a few ulps apart are right to 1 ulp; they were up to 1e4 off.
+- **stability**: a way that just touches its own saturation vapour pressure, or just misses it, is decided at the way's own temperature there:
+  `badal_moist_adiabat_temperature(290, 1935.3993715691122, 387.07987431382247, …)` is refused and
+  `(280, 993.08324381176249, 297.92497314352875, …)` is not. A sounding whose air comes to that pressure above some 3e7 K gives
+  `BADAL_ERR_INVALID_PRESSURE`, as the pseudo-adiabat does. `badal_lifted_index` returns one NaN on every target.
+- **stability**: `badal_cape_simple`, `badal_cin_simple` and `badal_moist_adiabatic_lapse_rate` work in an order that stays in range. They gave an
+  infinity for some arguments past 1e150 whose answer fits an f64.
+- **stability**: `badal_sounding_cape_cin` holds 1 ulp in a level a few f64s thick with a very steep inversion. Its line was drawn back to the foot
+  of the parcel's piece, and there took the digits of a small lift. It is counted from the level's cooler end wherever that level begins. A
+  crossing 1e-120 of the way from a level's end and less is found, where the energy came out negative.
+- **radiation**: `badal_solar_zenith_angle` is within 1 ulp for a latitude past a pole (was up to 8.2 off) and for angles below 1e-150 (gave 0, or a
+  number wrong in the sixth digit). `badal_solar_declination` no longer wraps for the last ten i64 days. `badal_longwave_emission` and
+  `badal_atmospheric_longwave` no longer overflow by way of T⁴.
+- **severe**: the derecho composites multiply in an order that stays in range. The comments credit the Significant Tornado Parameter to Thompson et
+  al. (2012) and the Derecho Composite to the Storm Prediction Center, and say to halve a 0–3 km helicity before `badal_supercell_composite`.
+- **moisture**: `badal_heat_index` chooses its formula at 80 °F by exact products. Some 1 in 800 of the exact ties went to the wrong one, up to
+  1 °C off.
+- **radiation**: `badal_equilibrium_temperature` is 0 for no light or an albedo of 1 or more, whatever the other argument is, as its comment says.
+- **precipitation**: the NaNs of the table.
+- **thermal**, **precipitation**, **mesoscale**: the residual of `badal_surface_energy_balance`, `badal_accumulation` and `badal_sea_land_breeze`
+  return the library's one NaN. The first two gave other bits on aarch64 than on x86_64 for some arguments.
+- **thermal**: `badal_penman_monteith_et0` was up to 709 ulp off, and not 0 where it is 0, when a radiation below 0 balances the wind's term (two
+  terms cancel past 150 bits → the sum is worked again in wide arithmetic). `badal_latent_heat_flux` is within 1 ulp in very dry air with the
+  surface near the dew point (was up to 28 off), and it, `badal_sensible_heat_flux` and `badal_penman_monteith_et0` multiply in an order that stays
+  in range: the last was wrong in the ninth digit for 1e-259 Pa in a wind of 1e189 m/s. A NaN wind, also in air too cold for vapour, and an
+  infinite Bowen ratio, as in the table.
+- **coupling**: `badal_apply_coriolis` was past 1 ulp where the turn puts a wind on to an axis: 11 ulp and 721 after a day, 1.7e11 after 1e15 s (the same).
+  `badal_apply_pressure_gradient` left up to 1e-47 m/s of no meaning where the push undoes the wind, instead of 0 or what is exactly left
+  (dt/(2 ρ dx) was rounded before the subtraction → one quotient of an exact sum), and ran through the empty rows of a grid without columns.
+- **json**: an f32 of a render record is the f32 nearest to the number as it is written. It was rounded to an f64 first, so 7.038531e-26, one f32's
+  own shortest text, came back as its neighbour, 7.006492321624086e-46 as 0 and 3.4028235677973366e38 as an infinity.
+- **error**: `badal_error_display` into the error's own message returns `BADAL_ERR_INVALID_PARAMETER` and leaves the message alone. It returned
+  success with bytes of a freed block in it.
+- **logging**: a warning given while memory is refused has its text, with the place holders in it. It was an empty line.
+- **td**: ln(1 + x) and e^x − 1 are good to 2⁻¹⁴⁷ just above 2⁻²⁶ (2⁻¹³⁵ before), two values next to the middle of two f64s are ordered rightly, and
+  a sine past the kernel's table is a NaN. No public answer was seen to change by these three.
+- **oracle**: truths that were wrong themselves: the heat index at exactly 80 °F, the dew point at and below its pole, a NaN station pressure, the
+  wind direction with a NaN component, the wind chill in an infinite wind, the latent heat between saturated air and a surface at its
+  temperature, the lifted index near 0, and the condensation level above some 1e11 °C.
+- **scripts**: gates that could not fail. `truth.sh` passed when aarch64's answers differed, and judged a runner older than its sources; `suites.sh`
+  passed without a suite and when a suite's job died; the lock step did not look at ushma and pravash; `rust_tests.py` counted a test whose code
+  was gone. `suites.sh` holds each suite to its number of assertions, `hygiene.sh` asks for `#must_use` on functions that name a class too, and
+  `conflicts.py` lists calls with a NaN. `version-bump.sh` sets the tag in the README, the migration guide and state.md too, and puts every file back when a step fails.
+- **release**: SHA256SUMS names the files as they are released, bundles included; a tag without a changelog section is refused.
+- **migration guide**: the order it gave for the bridges, ushma before badal, does not compile, since ushma's hisab 3.4.1 displaces 3.6.0. It has the
+  whole manifest now, with badal first. The README names all three things that logging takes.
+- **the text of errors**: 2.0.0's entry and guide called the messages 1.1.1's. The kind is in 1.1.1's words, the reason after it often is not.
+- **math.md**: five base pressures of the standard atmosphere's table were the 1976 standard's (32 km: 868.0187 → 868.0158 Pa). ISO 9613-1's accuracy is
+  50 % under 0.005 % of water vapour, not 20 %. Stull's range leaves out air both cold and dry, where the fit can pass the temperature itself.
+  WMO's reduction to sea level is for stations below 750 m. The Weather Service's altimeter formula is 0.25 to 0.30 hPa lower, by height. The
+  bounds of the declination (1.08°), of the heat index chart and of Bolton's condensation level; Penman's wind is at 2 m; Oke's heat island is
+  2.8 to 4.4 times the rule for a city of any size; thresholds of the supercell composite and the energy-helicity index that no source has.
+
+### Performance
+2.0.0 and 2.0.1 in turns on one machine, the least of four runs each. Over the 54 benches the geometric mean is 1.01 of 2.0.0's time.
+- Slower, for more digits in the pseudo-adiabat's series: `stability/parcel_temperature_500` 2.16 → 3.29 ms (+52 %),
+  `stability/sounding_cape_cin_41` 8.94 → 13.52 ms (+51 %), `stability/moist_adiabat_1000_500` 3.03 → 4.22 ms (+39 %).
+- Slower, for a guard or an order of the factors: `radiation/longwave_emission` 311 → 382 ns (+23 %), `pressure/sea_level_correction`
+  1.57 → 1.93 µs (+23 %), `pressure/barometric_pressure` 1.44 → 1.56 µs (+8 %), the two derecho composites +5 %.
+- Faster: `moisture/wet_bulb_psychrometric` 33.4 → 30.1 µs (−10 %), `cloud/cloud_base_altitude` 138 → 124 ns (−10 %). The other 44 are within
+  7 % either way, which is what one run differs from another by.
+
+### Security
+- **stability**, **error**, **coupling**: a call that did not return, a read of a freed block and a loop over some 2^62 empty rows, all under Fixed. The
+  first and the last took arguments that no weather has.
+- **soorat**: a grid read from JSON has the dimensions of its document, whatever the length of its list. The records' comments, the migration guide and
+  [SECURITY.md](SECURITY.md) say to hold an index to `len`.
+- **CI**: the toolchain is no longer installed by a script from a branch that can move; what runs is fixed by a checksum in this repository.
+
 ## [2.0.0] - 2026-12-23
 
 badal in Cyrius, with every feature of the Rust crate 1.1.1. Every number is within 1 ulp of the exact value of its

@@ -69,8 +69,9 @@ fn _badal_relaxation_td(r: *BadalTd, square: *BadalTd, g: *BadalTd, b: *BadalTd,
 
 # The absorption (dB/km) of a pure tone (Hz) by air at sea-level pressure, for a temperature (°C) and a relative
 # humidity (%), held to [0, 100]. ISO 9613-1:1993, eq. 3 to 5 and B.3: the classical and rotational part, and the
-# relaxation of oxygen and of nitrogen. The standard gives it 10 % between -20 and 50 °C for 0.05 to 5 % of water
-# vapour by volume, and 20 % outside that share. A NaN at or below absolute zero.
+# relaxation of oxygen and of nitrogen. The standard gives it 10 % between -20 and 50 °C and 40 Hz and 1 MHz for 0.05 to
+# 5 % of water vapour by volume, 20 % for 0.005 to 0.05 % and over 5 %, and 50 % for less, down to -73 °C. A NaN at or
+# below absolute zero.
 #must_use
 fn badal_atmosphere_to_absorption_db_km(temperature_celsius: f64, humidity_percent: f64, frequency_hz: f64): f64 {
     var t: BadalTd;
@@ -157,9 +158,9 @@ fn badal_cloud_cover_to_radiation_split(cloud_fraction: f64): (f64, f64) {
     return (_badal_td_round(&direct), _badal_td_round(&diffuse));
 }
 
-# What a plant needs of the air: `var celsius, rain, sun = …`, the temperature (°C), the rain (mm/h, not negative)
-# and the sun's light (W/m²), 0.7 × 1361 sin(elevation), for a temperature (K), a rain rate (mm/h) and the sun's
-# height (degrees).
+# What a plant needs of the air: `var celsius, rain, sun = …`, the temperature (°C), the rain (mm/h, 0 for a rate below
+# 0 or a NaN) and the sun's light (W/m²), 0.7 × 1361 sin(elevation) and not below 0, for a temperature (K), a rain rate
+# (mm/h) and the sun's height (degrees).
 #must_use
 fn badal_atmosphere_to_growing_conditions(temperature_k: f64, precipitation_rate_mm_hr: f64,
   solar_elevation_deg: f64): (f64, f64, f64) {
@@ -170,11 +171,11 @@ fn badal_atmosphere_to_growing_conditions(temperature_k: f64, precipitation_rate
     var sun: f64 = 0.0;
     _badal_celsius_td(&t, temperature_k);
     if (precipitation_rate_mm_hr > 0.0) { rain = precipitation_rate_mm_hr; }
-    if (solar_elevation_deg > 0.0) {
+    if ((solar_elevation_deg <= 0.0) == 0) {             # a NaN too: a height that is not known is no night
         _badal_td_sincos_deg(&s, &c, solar_elevation_deg);
         _badal_td_mul_d(&s, &s, 9527.0);
         _badal_td_div_d(&s, &s, 10.0);
-        if (s.h > 0.0) { sun = _badal_td_round(&s); }
+        if ((s.h <= 0.0) == 0) { sun = _badal_td_round(&s); }
     }
     return (_badal_td_round(&t), rain, sun);
 }

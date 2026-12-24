@@ -1,0 +1,774 @@
+# records.tcyr — what holds for each name, reason and record: how it is spelt, what its JSON is and which documents are
+# refused, that a copy is one and that an equality misses nothing, that a refusal leaves `out` as it was, and what is
+# left when memory runs out.
+
+include "tests/library.cyr"
+include "lib/ushma.cyr"
+include "src/thermal.cyr"
+include "lib/pravash.cyr"
+include "src/coupling.cyr"
+include "tests/check.cyr"
+
+# The f32 k of those at p.
+fn at32(p, k): f64 {
+    var x: f32 = load32(p + 4 * k);
+    return x;
+}
+
+# ── names ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Asserts that `name` gives the strings of `list`, a NUL after each, for 0, 1, 2 and so on, and "Unknown" outside.
+fn named(name, list: cstring) {
+    var k = 0;
+    while (load8(list) != 0) {
+        assert_streq(fncall1(name, k), list, list);
+        list = list + strlen(list) + 1;
+        k = k + 1;
+    }
+    assert_streq(fncall1(name, k), "Unknown", "... and no more");
+    return assert_streq(fncall1(name, -1), "Unknown", "... nor any before");
+}
+
+# ... and that each is a variant's name in JSON, both ways, and no other number is written.
+fn spelt(write, from, list: cstring) {
+    var k = 0;
+    while (load8(list) != 0) {
+        var n = strlen(list);
+        var got = -1;
+        assert(fncall2(write, k, text) == BADAL_ERR_NONE && text.len == n + 2 && load8(text.ptr) == 34
+          && memeq(text.ptr + 1, list, n) == 1 && load8(text.ptr + n + 1) == 34, list);
+        assert(fncall4(from, &got, text.ptr, text.len, 0) == BADAL_ERR_NONE && got == k, "... and is read back");
+        text.len = 0;
+        list = list + n + 1;
+        k = k + 1;
+    }
+    return assert(fncall2(write, k, text) == BADAL_ERR_INVALID_PARAMETER
+      && fncall2(write, -1, text) == BADAL_ERR_INVALID_PARAMETER && text.len == 0, "... and no other");
+}
+
+const CLOUDS = "Cumulus\0Stratus\0Cirrus\0Cumulonimbus\0Stratocumulus\0Altostratus\0Altocumulus\0Nimbostratus\0"
+    + "Cirrostratus\0Cirrocumulus\0";
+const INTENSITIES = "None\0Light\0Moderate\0Heavy\0Violent\0";
+const THREATS = "None\0Marginal\0Slight\0Enhanced\0Moderate\0High\0";
+const CLASSES = "Stable\0Neutral\0Unstable\0";
+
+# The names are 1.1.1's variants', which its JSON has, and its Display's.
+fn names() {
+    test_group("names");
+    named(&badal_cloud_type_name, CLOUDS);
+    spelt(&badal_cloud_type_to_json, &badal_cloud_type_from_json, CLOUDS);
+    named(&badal_precipitation_type_name, "None\0Drizzle\0Rain\0Snow\0Sleet\0Freezing Rain\0Hail\0");
+    spelt(&badal_precipitation_type_to_json, &badal_precipitation_type_from_json,
+      "None\0Drizzle\0Rain\0Snow\0Sleet\0FreezingRain\0Hail\0");
+    named(&badal_intensity_name, INTENSITIES);
+    spelt(&badal_intensity_to_json, &badal_intensity_from_json, INTENSITIES);
+    named(&badal_threat_level_name, THREATS);
+    spelt(&badal_threat_level_to_json, &badal_threat_level_from_json, THREATS);
+    named(&badal_stability_class_name, CLASSES);
+    spelt(&badal_stability_class_to_json, &badal_stability_class_from_json, CLASSES);
+    named(&badal_error_name, "None\0InvalidTemperature\0InvalidPressure\0InvalidHumidity\0InvalidAltitude\0"
+      + "ComputationError\0InvalidParameter\0OutOfMemory\0Deserialize\0");
+    var kinds = "no error\0invalid temperature: \0invalid pressure: \0invalid humidity: \0invalid altitude: \0"
+        + "computation error: \0invalid parameter: \0out of memory\0deserialize error\0";
+    var code = 0;
+    while (code <= BADAL_ERR_DESERIALIZE) {
+        badal_error_set(err, code, 0, 0);
+        assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "an error without a message");
+        reads(kinds, kinds);
+        kinds = kinds + strlen(kinds) + 1;
+        code = code + 1;
+    }
+}
+
+# The least and the greatest height (m) of each cloud's base, as 1.1.1 has them.
+var bases: f64[20] = {
+    500.0, 2000.0, 0.0, 2000.0, 6000.0, 12000.0, 500.0, 2000.0, 500.0, 2000.0,
+    2000.0, 6000.0, 2000.0, 6000.0, 500.0, 3000.0, 6000.0, 12000.0, 6000.0, 12000.0,
+};
+fn heights() {
+    test_group("the heights of clouds");
+    var k = 0;
+    while (k < 10) {
+        var low, high = badal_cloud_type_typical_base_range(k);
+        assert(low == bases[2 * k] && high == bases[2 * k + 1], badal_cloud_type_name(k));
+        k = k + 1;
+    }
+    var from, to = badal_cloud_type_typical_base_range(10);
+    assert(from == 0.0 && to == 0.0, "no cloud 10");
+    from, to = badal_cloud_type_typical_base_range(-1);
+    assert(from == 0.0 && to == 0.0, "nor -1");
+}
+
+# ── reasons ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Asserts that a call was refused with `code`, and the whole text of its reason.
+fn told(got, code, want: cstring) {
+    assert(got == code && err.code == code, badal_error_name(code));
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... written");
+    return reads(want, want);
+}
+
+# Each reason that a caller can be given, with its numbers in their places.
+fn reasons() {
+    test_group("reasons");
+    var temperature = BADAL_ERR_INVALID_TEMPERATURE;
+    var pressure = BADAL_ERR_INVALID_PRESSURE;
+    var none = BADAL_ERR_COMPUTATION;
+    var x: f64 = 77.0;
+    var s: BadalAtmosphericState;
+    told(badal_atmospheric_state_new(&s, 288.15, -1.0, 50.0, 0.0, err), pressure,
+      "invalid pressure: -1 Pa is not a finite, non-negative pressure");
+    told(badal_atmospheric_state_new(&s, 288.15, 101325.0, 100.5, 0.0, err), BADAL_ERR_INVALID_HUMIDITY,
+      "invalid humidity: 100.5% is outside [0, 100]");
+    told(badal_atmospheric_state_new(&s, 288.15, 101325.0, 50.0, F64_POS_INF, err), BADAL_ERR_INVALID_ALTITUDE,
+      "invalid altitude: inf m is not finite");
+    told(badal_wet_bulb_temperature_psychrometric(20.0, 0.0, 90000.0, &x, err), BADAL_ERR_INVALID_HUMIDITY,
+      "invalid humidity: 0% is outside (0, 100]");
+    told(badal_wet_bulb_temperature_psychrometric(-300.0, 50.0, 90000.0, &x, err), temperature,
+      "invalid temperature: -300 °C is not a finite temperature above absolute zero");
+    told(badal_wet_bulb_temperature_psychrometric(5000.0, 50.0, 90000.0, &x, err), temperature,
+      "invalid temperature: 5000 °C is past where the balance has one wet bulb");
+    # saturated air's vapour, 611.2 e^(17.67 × 100/343.5), in all 17 digits
+    assert_eq(badal_wet_bulb_temperature_psychrometric(100.0, 100.0, 90000.0, &x, err), pressure, "air that boils");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... written");
+    var first = "invalid pressure: 90000 Pa must be finite and above the ";
+    var last = "vapor pressure 104770.65911001226 Pa";
+    assert(text.len >= strlen(first) + strlen(last) && memeq(text.ptr, first, strlen(first)) == 1
+      && memeq(text.ptr + text.len - strlen(last), last, strlen(last)) == 1, last);
+    text.len = 0;
+    var l: BadalLcl;
+    told(badal_lifting_condensation_level_exact(&l, F64_NAN, 10.0, 100000.0, err), temperature,
+      "invalid temperature: LCL needs finite temperatures above absolute zero, got NaN °C / 10 °C");
+    told(badal_lifting_condensation_level_exact(&l, 20.0, 10.0, -5.0, err), pressure,
+      "invalid pressure: -5 Pa is not a positive, finite pressure");
+    told(badal_lifting_condensation_level_exact(&l, 20.0, -243.75, 100000.0, err), none,
+      "computation error: a parcel with a dew point of -243.75 °C has no vapor to condense");
+    told(badal_lifting_condensation_level_exact(&l, 120.0, 100.0, 90000.0, err), pressure,
+      "invalid pressure: 90000 Pa is not above the vapor pressure 104770.65911001226 Pa");
+    told(badal_moist_adiabat_temperature(303.15, 4000.0, 3000.0, &x, err), pressure,
+      "invalid pressure: saturated air from 4000 Pa to 3000 Pa comes to its own saturation vapor pressure, "
+      + "where it has no mixing ratio");
+    var far: f64 = ganita_f64_pow_cr(10.0, 213.0);
+    assert_eq(badal_moist_adiabat_temperature(ganita_f64_pow_cr(10.0, 44.0), 10000000000000.0, far, &x, err), none,
+      "a path past an f64's range");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... written");
+    var path = "computation error: the pseudo-adiabat from 10000000000000 Pa to 10000";
+    var end = " Pa is out of an f64's range";
+    var n = strlen(path) - 5;
+    assert(text.len == n + 214 + strlen(end) && memeq(text.ptr, path, n + 5) == 1
+      && memeq(text.ptr + n + 214, end, strlen(end)) == 1, "... with 10^213 in all its digits");
+    text.len = 0;
+    var c: BadalCapeCin;
+    var p: f64[3];
+    var t: f64[3];
+    p[0] = 100000.0;
+    p[1] = 90000.0;
+    t[0] = 290.0;
+    t[1] = 285.0;
+    told(badal_sounding_cape_cin(&p, &t, 1, 280.0, &c, err), none,
+      "computation error: a sounding needs at least two levels, got 1");
+    told(badal_sounding_cape_cin(&p, &t, 2, F64_POS_INF, &c, err), temperature,
+      "invalid temperature: a dew point of inf K is not finite");
+    t[1] = 0.0;
+    told(badal_sounding_cape_cin(&p, &t, 2, 280.0, &c, err), temperature,
+      "invalid temperature: sounding temperatures must be finite and above absolute zero");
+    p[1] = 100000.0;
+    told(badal_sounding_cape_cin(&p, &t, 2, 280.0, &c, err), pressure,
+      "invalid pressure: sounding pressures must be positive, finite and strictly decreasing");
+    same(x, 77.0, "and no answer from any of them");
+}
+
+# The same for the functions on ushma and on pravash, whose own codes are in some.
+fn reasons_of_others() {
+    test_group("reasons of the ground and the flows");
+    var none = BADAL_ERR_COMPUTATION;
+    var other = BADAL_ERR_INVALID_PARAMETER;
+    var x: f64 = 77.0;
+    var m: UsMaterial;
+    memset(&m, 0, sizeof(UsMaterial));
+    m.conductivity = 1.5;
+    told(badal_ground_heat_flux(300.0, F64_NAN, 1.0, &m, &x, err), BADAL_ERR_INVALID_TEMPERATURE,
+      "invalid temperature: ground heat flux needs finite temperatures, got 300 K and NaN K");
+    told(badal_ground_heat_flux(300.0, 290.0, -0.25, &m, &x, err), other,
+      "invalid parameter: depth -0.25 m must be positive and finite");
+    m.conductivity = -1.5;
+    told(badal_ground_heat_flux(300.0, 290.0, 1.0, &m, &x, err), none,
+      "computation error: ground heat flux: ushma refuses it with code 4");
+    told(badal_radiative_cooling(300.0, 250.0, 1.5, &x, err), none,
+      "computation error: radiative cooling: ushma refuses it with code 8");
+    same(x, 77.0, "and no answer from any of them");
+    var c: BadalAtmoFlowConfig;
+    badal_atmo_flow_config_default(&c);
+    var g: PvFluidGrid;
+    told(badal_atmospheric_grid(&g, 2, 2, &c, err), none,
+      "computation error: atmospheric grid: pravash refuses it with code 2");
+    var cell: f64[30];
+    memset(&cell, 0, 240);
+    var answer, refusal = PvFluidGrid_new(6, 5, 1000.0, &g);
+    told(badal_apply_pressure_gradient(&g, &cell, 29, 1.5, 1.0, err), none,
+      "computation error: the pressure field has 29 cells and the grid 30");
+    told(badal_apply_pressure_gradient(&g, &cell, 30, -1.5, 1.0, err), other,
+      "invalid parameter: density -1.5 kg/m³ must be positive and finite");
+    g.vy.len = 28;
+    told(badal_apply_pressure_gradient(&g, &cell, 30, 1.0, 1.0, err), none,
+      "computation error: the grid's winds have 30 and 28 cells, not nx × ny");
+    g.vy.len = 30;
+    PvFluidGrid_drop(&g);
+    var w: PvShallowWater;
+    told(badal_flood_from_rainfall(&w, 6, 5, 100.0, &cell, 30, -1.0, err), other,
+      "invalid parameter: rainfall duration -1 h must be finite and non-negative");
+    told(badal_flood_from_rainfall(&w, 6, 5, 100.0, &cell, 29, 1.0, err), none,
+      "computation error: the rain field has 29 cells and the grid 30");
+    told(badal_flood_from_rainfall(&w, 4294967296, 4294967296, 100.0, &cell, 0, 1.0, err), none,
+      "computation error: the rain field has 0 cells and the grid -1");
+    badal_flood_from_rainfall(&w, 6, 5, 100.0, &cell, 30, 1.0, err);
+    told(badal_add_rainfall(&w, &cell, 28, 1.0, err), none,
+      "computation error: the rain field has 28 cells and the grid 30");
+    w.ground.len = 29;
+    assert_eq(badal_add_rainfall(&w, &cell, 30, 1.0, err), none, "ground that is a cell short");
+    w.ground.len = 30;
+    PvShallowWater_drop(&w);
+}
+
+# What a record of an error holds: a number of 301 digits, an older reason, its own.
+fn messages() {
+    test_group("messages");
+    var s: BadalAtmosphericState;
+    assert_eq(badal_atmospheric_state_new(&s, 0.0 - ganita_f64_pow_cr(10.0, 300.0), 101325.0, 50.0, 0.0, err),
+      BADAL_ERR_INVALID_TEMPERATURE, "-1e300 K");
+    var rest = " K is not a finite temperature above absolute zero";
+    assert(err.msg.len == 302 + strlen(rest) && load8(err.msg.ptr) == 45 && load8(err.msg.ptr + 1) == 49
+      && load8(err.msg.ptr + 301) == 48 && memeq(err.msg.ptr + 302, rest, strlen(rest)) == 1,
+      "... in all its digits");
+    badal_error_set(err, BADAL_ERR_INVALID_PARAMETER, "x", 1);
+    var x: f64 = 0.0;
+    assert_eq(badal_wet_bulb_temperature_psychrometric(20.0, 100.0, 101325.0, &x, err), BADAL_ERR_NONE, "a success");
+    assert(err.code == BADAL_ERR_INVALID_PARAMETER && err.msg.len == 1, "... leaves an older reason alone");
+    var why = "0123456789012345678901234567890";
+    badal_error_set(err, BADAL_ERR_INVALID_PRESSURE, why, 31);
+    assert_eq(badal_error_display(err, _badal_error_msg(err)), BADAL_ERR_INVALID_PARAMETER,
+      "an error is not written to its own message");
+    assert(err.code == BADAL_ERR_INVALID_PRESSURE && err.msg.len == 31 && memeq(err.msg.ptr, why, 31) == 1,
+      "... which stays");
+}
+
+# ── documents ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Reads a document into a record of f64s that is full of 7s, and asserts that it is refused and the record as it was.
+fn refused(from, doc: cstring, what: cstring) {
+    var room: i64[8];
+    var k = 0;
+    while (k < 8) {
+        room[k] = 7;
+        k = k + 1;
+    }
+    var bad = fncall4(from, &room, doc, strlen(doc), err) != BADAL_ERR_DESERIALIZE || err.msg.len == 0;
+    while (k > 0) {
+        k = k - 1;
+        if (room[k] != 7) { bad = 1; }
+    }
+    return assert(bad == 0, what);
+}
+
+# What serde_json refuses, and three documents that it reads and bayan's parser does not (src/json.cyr's header).
+fn documents() {
+    test_group("documents that are refused");
+    var state = &badal_atmospheric_state_from_json;
+    var energies = &badal_cape_cin_from_json;
+    var cloud = &badal_cloud_type_from_json;
+    refused(state, "[300,101325,50,0,1]", "a value too many");
+    refused(energies, "[1,2]", "an array that stops short of an option");
+    refused(energies, "{\"cape\":1e999,\"cin\":0}", "a number past the f64s");
+    refused(energies, "{\"cape\":1,\"cin\":0,\"el_pressure_pa\":\"1\"}", "a string for a number");
+    refused(cloud, "\"Cirr\"", "the start of a name");
+    refused(cloud, "\"Cirruses\"", "more than a name");
+    refused(cloud, "{\"Cirrus\":5}", "a variant with a value");
+    refused(cloud, "{\"Cirrus\":null,\"x\":null}", "two variants");
+    var s: BadalAtmosphericState;
+    told(badal_atmospheric_state_from_json(&s, "[1,1,1,1]", -1, err), BADAL_ERR_DESERIALIZE,
+      "deserialize error: no document");
+    refused(state, "{\"temperature_k\":?}", "a byte that is no JSON");
+    var at = " at byte 17";
+    assert(err.msg.len > 11 && memeq(err.msg.ptr + err.msg.len - 11, at, 11) == 1, "... and its place");
+
+    test_group("fields that the type has not");
+    var rest = "\"temperature_k\":300,\"pressure_pa\":1,\"humidity_percent\":5,\"altitude_m\":0}";
+    var b: BadalBuf;
+    badal_buf_init(&b, 0);
+    var deep = 126;
+    while (deep < 129) {
+        b.len = 0;
+        assert(_badal_buf_cstr(&b, "{\"x\":") == 0, "a field");
+        var k = 0;
+        while (k < 2 * deep) {
+            var c = "[";
+            if (k >= deep) { c = "]"; }
+            if (_badal_buf_cstr(&b, c) != 0) { assert(0, "room"); }
+            k = k + 1;
+        }
+        assert((_badal_buf_cstr(&b, ",") | _badal_buf_cstr(&b, rest)) == 0, "... of arrays in arrays");
+        var want = BADAL_ERR_NONE;
+        if (deep > 127) { want = BADAL_ERR_DESERIALIZE; }
+        assert_eq(badal_atmospheric_state_from_json(&s, b.ptr, b.len, err), want, "128 levels of them are too many");
+        deep = deep + 1;
+    }
+    badal_buf_drop(&b);
+    var pair = "{\"x\":\"\\ud83c\\udf27\","
+        + "\"temperature_k\":300,\"pressure_pa\":1,\"humidity_percent\":5,\"altitude_m\":0}";
+    assert_eq(badal_atmospheric_state_from_json(&s, pair, strlen(pair), err), BADAL_ERR_NONE, "a surrogate pair");
+    refused(state, "{\"x\":\"\\ud800\","
+      + "\"temperature_k\":300,\"pressure_pa\":1,\"humidity_percent\":5,\"altitude_m\":0}",
+      "half of one");
+    refused(state, "{\"x\":\"\xFF\","
+      + "\"temperature_k\":300,\"pressure_pa\":1,\"humidity_percent\":5,\"altitude_m\":0}",
+      "a byte that is not UTF-8");
+}
+
+# A record of f64s goes from its array, and from its object, to memory and to the text of serde_json.
+fn written(from, write, doc: cstring, row: cstring, room, bytes) {
+    var again: i64[8];
+    memset(&again, 0, 64);
+    assert_eq(fncall4(from, room, doc, strlen(doc), err), BADAL_ERR_NONE, "an object");
+    assert_eq(fncall2(write, room, text), BADAL_ERR_NONE, "... is written");
+    reads(doc, doc);
+    assert_eq(fncall4(from, &again, row, strlen(row), err), BADAL_ERR_NONE, "an array in the fields' order");
+    return assert(memeq(room, &again, bytes), "... is the same record");
+}
+
+# Each value of a record of f64s has its own place.
+fn numbers() {
+    test_group("records of numbers");
+    var s: BadalAtmosphericState;
+    written(&badal_atmospheric_state_from_json, &badal_atmospheric_state_to_json,
+      "{\"temperature_k\":281.5,\"pressure_pa\":89000.5,\"humidity_percent\":62.5,\"altitude_m\":-12.0}",
+      "[281.5,89000.5,62.5,-12]", &s, 32);
+    assert(s.temperature_k == 281.5 && s.pressure_pa == 89000.5 && s.humidity_percent == 62.5 && s.altitude_m == -12.0,
+      "a state's four");
+    var l: BadalLcl;
+    written(&badal_lcl_from_json, &badal_lcl_to_json,
+      "{\"pressure_pa\":89000.5,\"temperature_k\":285.25,\"height_m\":1100.0}", "[89000.5,285.25,1100]", &l, 24);
+    assert(l.pressure_pa == 89000.5 && l.temperature_k == 285.25 && l.height_m == 1100.0, "a level's three");
+    var c: BadalCapeCin;
+    memset(&c, 0, sizeof(BadalCapeCin));
+    written(&badal_cape_cin_from_json, &badal_cape_cin_to_json,
+      "{\"cape\":687.5,\"cin\":21.0,\"lfc_pressure_pa\":85000.5,\"el_pressure_pa\":25000.0}",
+      "[687.5,21,85000.5,25000]", &c, sizeof(BadalCapeCin));
+    assert(c.cape == 687.5 && c.cin == 21.0 && c.has_lfc == 1 && c.lfc_pressure_pa == 85000.5 && c.has_el == 1
+      && c.el_pressure_pa == 25000.0, "the energies' four");
+    c.has_lfc = 0;
+    c.has_el = 0;
+    assert_eq(badal_cape_cin_to_json(&c, text), BADAL_ERR_NONE, "without its levels");
+    reads("{\"cape\":687.5,\"cin\":21.0,\"lfc_pressure_pa\":null,\"el_pressure_pa\":null}",
+      "... they are null, whatever else they hold");
+    var row = "[1,2,null,4]";
+    assert_eq(badal_cape_cin_from_json(&c, row, strlen(row), err), BADAL_ERR_NONE, "a null in an array");
+    assert(c.has_lfc == 0 && c.has_el == 1 && c.el_pressure_pa == 4.0, "... is a level that is not there");
+    row = "{\"cin\":2,\"cape\":1}";
+    assert_eq(badal_cape_cin_from_json(&c, row, strlen(row), err), BADAL_ERR_NONE, "an object may leave them out");
+    assert(c.cape == 1.0 && c.cin == 2.0 && c.has_lfc == 0 && c.has_el == 0, "... and has none");
+}
+
+# ── states ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+var marks: f64[4] = { 1.0, 2.0, 3.0, 4.0 };
+
+# A state at a height is whole, two are equal when all four numbers are, and a refusal leaves `out` as it was.
+fn states() {
+    test_group("states");
+    var a: BadalAtmosphericState;
+    var b: BadalAtmosphericState;
+    badal_atmospheric_state_at_altitude(&a, 11000.0);
+    assert(f64_abs(a.temperature_k - 216.65) < 0.0000001 && f64_abs(a.pressure_pa - 22632.04009500780) < 0.0000001
+      && a.humidity_percent == 50.0 && a.altitude_m == 11000.0, "11 km up");
+    badal_atmospheric_state_at_altitude(&a, 15000.0);
+    assert(a.humidity_percent == 50.0 && a.altitude_m == 15000.0, "15 km up");
+    var k = 0;
+    while (k < 4) {
+        memcpy(&b, &a, 32);
+        assert_eq(badal_atmospheric_state_eq(&a, &b), 1, "equal");
+        store64(&b + 8 * k, load64(&b + 8 * k) + 1);
+        assert_eq(badal_atmospheric_state_eq(&a, &b), 0, "... but for one bit of one number");
+        k = k + 1;
+    }
+    b.altitude_m = F64_NAN;
+    assert_eq(badal_atmospheric_state_eq(&b, &b), 0, "a NaN is equal to nothing");
+    memcpy(&b, &marks, 32);
+    var bad = badal_atmospheric_state_new(&b, 0.0, 101325.0, 50.0, 77.0, err) == BADAL_ERR_NONE;
+    bad = bad | badal_atmospheric_state_new(&b, 288.15, -1.0, 50.0, 77.0, err) == BADAL_ERR_NONE;
+    bad = bad | badal_atmospheric_state_new(&b, 288.15, 101325.0, 101.0, 77.0, err) == BADAL_ERR_NONE;
+    bad = bad | badal_atmospheric_state_new(&b, 288.15, 101325.0, 50.0, F64_POS_INF, err) == BADAL_ERR_NONE;
+    assert(bad == 0 && memeq(&b, &marks, 32) == 1, "a refused state writes nothing");
+    var l: BadalLcl;
+    memcpy(&l, &marks, 24);
+    bad = badal_lifting_condensation_level_exact(&l, 20.0, 10.0, 0.0, err) == BADAL_ERR_NONE;
+    bad = bad | badal_lifting_condensation_level_exact(&l, -300.0, 10.0, 90000.0, err) == BADAL_ERR_NONE;
+    bad = bad | badal_lifting_condensation_level_exact(&l, 20.0, -243.75, 90000.0, err) == BADAL_ERR_NONE;
+    assert(bad == 0 && memeq(&l, &marks, 24) == 1, "nor does a refused condensation level");
+    var c: BadalSurfaceEnergyBalance;
+    badal_surface_energy_balance(&c, 500.0, 0.1, 1.0);
+    same(c.net_radiation, 500.0, "a balance has its net radiation");
+}
+
+# ── records that own memory ─────────────────────────────────────────────────────────────────────────────────────────
+
+# Such a record's functions, and what it is made of: lists of so many f32s an element, then i64s, then f32s.
+struct Kind { init; drop; clone; eq; write; from; lists; element; ints; floats; }
+
+# List i of a record.
+fn list(r, i): *BadalBuf { return r + i * sizeof(BadalBuf); }
+
+# The bytes of a record's i64s and f32s.
+fn tail(k: *Kind) { return 8 * k.ints + 4 * k.floats; }
+
+# How many of the `n` words at p, which are part of b, may change in a bit without a and b turning unequal.
+fn unseen(k: *Kind, a, b, p, n) {
+    var missed = 0;
+    var i = 0;
+    while (i < n) {
+        var word = load32(p + 4 * i);
+        store32(p + 4 * i, word ^ 0x400000);
+        if (fncall2(k.eq, a, b) != 0 || fncall2(k.eq, b, a) != 0) { missed = missed + 1; }
+        store32(p + 4 * i, word);
+        i = i + 1;
+    }
+    return missed;
+}
+
+# 1 when b has all that a has, each list in a block of its own from the Allocator `owner`.
+fn whole(k: *Kind, a, b, owner) {
+    var i = 0;
+    while (i < k.lists) {
+        var p: *BadalBuf = list(a, i);
+        var q: *BadalBuf = list(b, i);
+        if (p.len != q.len || p.ptr == q.ptr || q.owner != owner) { return 0; }
+        if (memeq(p.ptr, q.ptr, 4 * k.element * p.len) != 1) { return 0; }
+        i = i + 1;
+    }
+    return memeq(list(a, k.lists), list(b, k.lists), tail(k));
+}
+
+# Puts the record that `doc` is at a, and asserts what holds for every record: that it is written as serde_json
+# writes it, that an array of the same values is the same record, that a copy is one, that the equality sees every
+# word, and that no block is lost.
+fn holds(k: *Kind, a, doc: cstring, row: cstring) {
+    var b: i64[12];
+    var c: i64[12];
+    fncall2(k.init, a, 0);
+    assert_eq(fncall4(k.from, a, doc, strlen(doc), err), BADAL_ERR_NONE, "an object");
+    assert_eq(fncall2(k.write, a, text), BADAL_ERR_NONE, "... is written");
+    reads(doc, doc);
+    var room = fail_after_n_allocs(1000);
+    fncall2(k.init, &b, room);
+    assert_eq(fncall4(k.from, &b, row, strlen(row), err), BADAL_ERR_NONE, "an array in the fields' order");
+    assert(whole(k, a, &b, room) == 1, "... is the same record, in its owner's memory");
+    assert_eq(fncall2(k.clone, &c, &b), BADAL_ERR_NONE, "a copy");
+    assert(whole(k, &b, &c, room) == 1, "... has all of it, in memory of its own from the same owner");
+    assert_eq(fncall2(k.eq, &b, &c), 1, "... and is equal");
+    var missed = unseen(k, &b, &c, list(&c, k.lists), tail(k) / 4);
+    var i = 0;
+    while (i < k.lists) {
+        var q: *BadalBuf = list(&c, i);
+        missed = missed + unseen(k, &b, &c, q.ptr, q.len * k.element);
+        q.len = q.len - 1;
+        if (fncall2(k.eq, &b, &c) != 0) { missed = missed + 1; }
+        q.len = q.len + 1;
+        i = i + 1;
+    }
+    assert_eq(missed, 0, "... until one bit of it, or a length, is another");
+    var live = fl_live_count();
+    assert_eq(fncall4(k.from, a, row, strlen(row), err), BADAL_ERR_NONE, "a document into a record that holds one");
+    assert_eq(fl_live_count(), live, "... whose own memory is given back");
+    fl_fail_after(k.lists - 1);
+    var e = fncall2(k.clone, &b, a);
+    fl_fail_after(-1);
+    var first: *BadalBuf = list(&b, 0);
+    assert(e == BADAL_ERR_OUT_OF_MEMORY && first.len == 0 && fl_live_count() == live,
+      "a copy without room for its last list holds nothing");
+    fncall1(k.drop, &c);
+    first = list(&c, 0);
+    return assert(first.owner == room && first.len == 0, "an emptied record keeps its owner");
+}
+
+# The five of them, with another value in each place.
+fn records() {
+    test_group("records that own memory");
+    var k: Kind;
+    k.init = &badal_cloud_field_init;
+    k.drop = &badal_cloud_field_drop;
+    k.clone = &badal_cloud_field_clone;
+    k.eq = &badal_cloud_field_eq;
+    k.write = &badal_cloud_field_to_json;
+    k.from = &badal_cloud_field_from_json;
+    k.lists = 1;
+    k.element = 6;
+    k.ints = 0;
+    k.floats = 0;
+    var f: BadalCloudField;
+    holds(&k, &f, "{\"layers\":[{\"base_altitude_m\":1.0,\"top_altitude_m\":2.0,\"coverage\":0.5,\"cloud_type\":3,"
+      + "\"optical_depth\":4.0},{\"base_altitude_m\":5.0,\"top_altitude_m\":6.0,\"coverage\":0.75,\"cloud_type\":255,"
+      + "\"optical_depth\":8.0}]}", "[[[1,2,0.5,3,4],[5,6,0.75,255,8]]]");
+    var layer: *BadalCloudLayer = badal_cloud_field_layer(&f, 0);
+    assert(layer.base_altitude_m == 1.0 && layer.top_altitude_m == 2.0 && layer.coverage == 0.5
+      && layer.cloud_type == 3 && layer.optical_depth == 4.0, "a layer's five");
+    badal_cloud_field_drop(&f);
+
+    k.init = &badal_cloud_coverage_map_init;
+    k.drop = &badal_cloud_coverage_map_drop;
+    k.clone = &badal_cloud_coverage_map_clone;
+    k.eq = &badal_cloud_coverage_map_eq;
+    k.write = &badal_cloud_coverage_map_to_json;
+    k.from = &badal_cloud_coverage_map_from_json;
+    k.element = 1;
+    k.ints = 2;
+    k.floats = 3;
+    var m: BadalCloudCoverageMap;
+    holds(&k, &m, "{\"coverage\":[0.25,1.0,0.5],\"dimensions\":[3,1],\"origin\":[-1.5,4.0],\"spacing\":10.0}",
+      "[[0.25,1,0.5],[3,1],[-1.5,4],10]");
+    assert(m.nx == 3 && m.ny == 1 && m.origin_x == -1.5 && m.origin_z == 4.0 && m.spacing == 10.0, "a cover's own");
+    badal_cloud_coverage_map_drop(&m);
+
+    k.init = &badal_wind_vector_field_init;
+    k.drop = &badal_wind_vector_field_drop;
+    k.clone = &badal_wind_vector_field_clone;
+    k.eq = &badal_wind_vector_field_eq;
+    k.write = &badal_wind_vector_field_to_json;
+    k.from = &badal_wind_vector_field_from_json;
+    k.element = 3;
+    k.ints = 3;
+    k.floats = 6;
+    var w: BadalWindVectorField;
+    holds(&k, &w, "{\"vectors\":[[1.0,2.0,3.0],[4.0,5.0,6.0]],\"dimensions\":[2,1,7],\"origin\":[8.0,9.0,10.0],"
+      + "\"spacing_h\":11.0,\"spacing_v\":12.0,\"max_speed\":13.0}", "[[[1,2,3],[4,5,6]],[2,1,7],[8,9,10],11,12,13]");
+    assert(w.nx == 2 && w.ny == 1 && w.nz == 7 && w.origin_x == 8.0 && w.origin_y == 9.0 && w.origin_z == 10.0
+      && w.spacing_h == 11.0 && w.spacing_v == 12.0 && w.max_speed == 13.0, "a wind field's own");
+    badal_wind_vector_field_drop(&w);
+
+    k.init = &badal_precipitation_map_init;
+    k.drop = &badal_precipitation_map_drop;
+    k.clone = &badal_precipitation_map_clone;
+    k.eq = &badal_precipitation_map_eq;
+    k.write = &badal_precipitation_map_to_json;
+    k.from = &badal_precipitation_map_from_json;
+    k.element = 1;
+    k.ints = 3;
+    k.floats = 4;
+    var r: BadalPrecipitationMap;
+    holds(&k, &r, "{\"rates\":[2.5,0.0],\"dimensions\":[2,1],\"origin\":[3.0,4.0],\"spacing\":5.0,\"precip_type\":255,"
+      + "\"max_rate\":6.0}", "[[2.5,0],[2,1],[3,4],5,255,6]");
+    assert(r.nx == 2 && r.ny == 1 && r.origin_x == 3.0 && r.origin_z == 4.0 && r.spacing == 5.0
+      && r.precip_type == 255 && r.max_rate == 6.0, "a rain map's own");
+    var s: BadalPrecipitationMap;
+    badal_precipitation_map_clone(&s, &r);
+    store32(s.rates.ptr + 4, 0x80000000);
+    assert_eq(badal_precipitation_map_eq(&r, &s), 1, "-0 is equal to 0");
+    s.max_rate = f32_from(F64_NAN);
+    assert_eq(badal_precipitation_map_eq(&s, &s), 0, "... and a NaN to nothing");
+    var over = "[[2.5,0],[2,1],[3,4],5,256,6]";
+    assert_eq(badal_precipitation_map_from_json(&s, over, strlen(over), err), BADAL_ERR_DESERIALIZE, "no type is 256");
+    over = "[[2.5,0],[2,1],[3,4],5,-1,6]";
+    assert_eq(badal_precipitation_map_from_json(&s, over, strlen(over), err), BADAL_ERR_DESERIALIZE, "... nor -1");
+    over = "[[2.5,0],[2,1],[3,4,5],5,1,6]";
+    assert_eq(badal_precipitation_map_from_json(&s, over, strlen(over), err), BADAL_ERR_DESERIALIZE,
+      "an origin of three numbers");
+    badal_precipitation_map_drop(&s);
+    badal_precipitation_map_drop(&r);
+
+    k.init = &badal_atmospheric_section_init;
+    k.drop = &badal_atmospheric_section_drop;
+    k.clone = &badal_atmospheric_section_clone;
+    k.eq = &badal_atmospheric_section_eq;
+    k.write = &badal_atmospheric_section_to_json;
+    k.from = &badal_atmospheric_section_from_json;
+    k.lists = 2;
+    k.ints = 2;
+    var a: BadalAtmosphericSection;
+    holds(&k, &a, "{\"temperature\":[288.5,216.5],\"pressure\":[1013.25,226.5],\"dimensions\":[1,2],"
+      + "\"horizontal_range\":[3.0,9.0],\"altitude_range\":[5.0,100.0]}",
+      "[[288.5,216.5],[1013.25,226.5],[1,2],[3,9],[5,100]]");
+    assert(a.nx == 1 && a.n_alt == 2 && a.min_x == 3.0 && a.max_x == 9.0 && a.min_altitude == 5.0
+      && a.max_altitude == 100.0 && at32(a.temperature.ptr, 0) == 288.5, "a section's own");
+    badal_atmospheric_section_drop(&a);
+}
+
+# ── grids ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The f32s of the standard atmosphere at 0, 5500 and 11000 m: 101325 (T/288.15)^(9.80665/(287.05287 × 0.0065)) to 60
+# digits, for T = 288.15, 252.4 and 216.65 K.
+var level_k: i64[3] = { 0x43901333, 0x437C6666, 0x4358A666 };
+var level_pa: i64[3] = { 0x47C5E680, 0x47454AC7, 0x46B0D015 };
+
+# A grid is right in all of its cells, not in its first few alone.
+fn grids() {
+    test_group("every cell of a grid");
+    var a: BadalAtmosphericSection;
+    badal_atmospheric_section_init(&a, 0);
+    assert_eq(badal_atmospheric_section_isa(&a, 1.0, 9.0, 7, 11000.0, 3), BADAL_ERR_NONE, "a section of 7 by 3");
+    assert(a.nx == 7 && a.n_alt == 3 && a.min_x == 1.0 && a.max_x == 9.0 && a.min_altitude == 0.0
+      && a.max_altitude == 11000.0, "... over its stretch");
+    var bad = 0;
+    var i = 0;
+    while (i < 21) {
+        if (load32(a.temperature.ptr + 4 * i) != level_k[i / 7]) { bad = bad + 1; }
+        if (load32(a.pressure.ptr + 4 * i) != level_pa[i / 7]) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "... has its level's air at each point");
+    badal_atmospheric_section_drop(&a);
+
+    # a part of a cover is the cover of that part, wherever it starts
+    var m: BadalCloudCoverageMap;
+    var o: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&m, 0);
+    badal_cloud_coverage_map_init(&o, 0);
+    badal_cloud_coverage_map_from_noise(&m, 6, 5, 1.0, 2.0, 500.0, 0.5, 4000.0, 7);
+    assert(m.nx == 6 && m.ny == 5 && m.origin_x == 1.0 && m.origin_z == 2.0 && m.spacing == 500.0, "a cover of 6 by 5");
+    i = 0;
+    while (i < 30) {
+        var x: f32 = f32_from(f64_from(1 + 500 * (i % 6)));
+        var z: f32 = f32_from(f64_from(2 + 500 * (i / 6)));
+        badal_cloud_coverage_map_from_noise(&o, 1, 1, x, z, 500.0, 0.5, 4000.0, 7);
+        if (load32(o.coverage.ptr) != load32(m.coverage.ptr + 4 * i)) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "... has at each cell what one there has");
+    badal_cloud_coverage_map_drop(&m);
+    badal_cloud_coverage_map_drop(&o);
+
+    # so is a part of a field of gusts, on each of its levels: 2 by 3 by 2 points, and a column of two at each place
+    var w: BadalWindVectorField;
+    var c: BadalWindVectorField;
+    badal_wind_vector_field_init(&w, 0);
+    badal_wind_vector_field_init(&c, 0);
+    badal_wind_vector_field_uniform_surface(&w, 2, 6, 1.0, 2.0, 0.0, 500.0, 8.0, -3.0);
+    w.ny = 3;
+    w.nz = 2;
+    badal_wind_vector_field_add_turbulence(&w, 0.4, 2000.0, 7);
+    i = 0;
+    while (i < 12) {
+        var east: f32 = f32_from(f64_from(1 + 500 * (i % 2)));
+        var north: f32 = f32_from(f64_from(2 + 500 * (i / 2 % 3)));
+        badal_wind_vector_field_uniform_surface(&c, 1, 2, east, north, 0.0, 500.0, 8.0, -3.0);
+        c.ny = 1;
+        c.nz = 2;
+        badal_wind_vector_field_add_turbulence(&c, 0.4, 2000.0, 7);
+        if (memeq(w.vectors.ptr + 12 * i, c.vectors.ptr + 12 * (i / 6), 12) != 1) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "a field of gusts has at each point what one there has");
+    assert(memeq(w.vectors.ptr, w.vectors.ptr + 72, 8) == 0, "... and other gusts on another level");
+    badal_wind_vector_field_drop(&w);
+    badal_wind_vector_field_drop(&c);
+
+    var r: BadalPrecipitationMap;
+    badal_precipitation_map_init(&r, 0);
+    badal_precipitation_map_uniform(&r, 3, 2, 1.0, 2.0, 3.0, 4.0, 6);
+    assert_eq(badal_precipitation_map_uniform(&r, 1, 1, 0.0, 0.0, 0.0, 0.0, 256), BADAL_ERR_INVALID_PARAMETER,
+      "no rain of type 256");
+    assert_eq(badal_precipitation_map_uniform(&r, 1, 1, 0.0, 0.0, 0.0, 0.0, -1), BADAL_ERR_INVALID_PARAMETER,
+      "nor of -1");
+    assert(r.rates.len == 6 && r.nx == 3 && r.ny == 2 && r.origin_x == 1.0 && r.origin_z == 2.0 && r.spacing == 3.0
+      && r.max_rate == 4.0 && r.precip_type == 6, "... and the map is as it was, type and all");
+    i = 0;
+    while (i < 6) {
+        if ((at32(r.rates.ptr, i) == 4.0) == 0) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "... with its rate in each cell");
+    assert_eq(badal_precipitation_map_uniform(&r, 1, 1, 0.0, 0.0, 0.0, 0.0, 255), BADAL_ERR_NONE, "type 255 is one");
+    badal_precipitation_map_drop(&r);
+    var f: BadalCloudField;
+    badal_cloud_field_init(&f, 0);
+    assert_eq(badal_cloud_field_single_layer(&f, 0.0, 1.0, 0.5, -1), BADAL_ERR_INVALID_PARAMETER, "no cloud of -1");
+    assert_eq(badal_cloud_field_single_layer(&f, 0.0, 1.0, 0.5, 255), BADAL_ERR_NONE, "a cloud of 255");
+    var layer: *BadalCloudLayer = badal_cloud_field_layer(&f, 0);
+    assert_eq(layer.cloud_type, 255, "... is of that");
+    badal_cloud_field_drop(&f);
+}
+
+# ── memory that runs out ────────────────────────────────────────────────────────────────────────────────────────────
+
+# Writes with `write` the value `value` after 28 bytes, once with room for no block, then for 1, 2 and so on, until it
+# fits: before that nothing is written.
+fn squeezed(write, value, what: cstring) {
+    var n = 1;
+    var bad = 0;
+    var short = 0;
+    while (n < 20) {
+        var b: BadalBuf;
+        badal_buf_init(&b, fail_after_n_allocs(n));
+        var e = _badal_buf_append(&b, "0123456789012345678901234567", 28, 1);
+        e = fncall2(write, value, &b);
+        if (e == BADAL_ERR_NONE) {
+            n = 20;
+            if (b.len <= 30) { bad = bad + 1; }
+        } elif (e == BADAL_ERR_OUT_OF_MEMORY && b.len == 28) {
+            short = short + 1;
+        } else {
+            bad = bad + 1;
+        }
+        badal_buf_drop(&b);
+        n = n + 1;
+    }
+    return assert(short > 0 && bad == 0, what);
+}
+
+# All of a text or none of it, and a region that keeps what it is given and owns up to a refusal.
+fn shortages() {
+    test_group("memory that runs out part of the way");
+    var s: BadalAtmosphericState;
+    var n = 0;
+    var partly = 0;
+    while (n < 5) {
+        var e: BadalError;
+        badal_error_init(&e, fail_after_n_allocs(n));
+        badal_atmospheric_state_new(&s, 0.0, 1.0, 1.0, 0.0, &e);
+        if (e.msg.len != 0 && e.msg.len != 51) { partly = partly + 1; }
+        badal_error_drop(&e);
+        n = n + 1;
+    }
+    assert_eq(partly, 0, "a reason is whole or not there");
+    badal_atmospheric_state_new(&s, 0.0, 1.0, 1.0, 0.0, err);
+    squeezed(&badal_error_display, err, "an error's text");
+    badal_atmospheric_state_sea_level(&s);
+    squeezed(&badal_atmospheric_state_to_json, &s, "a state's JSON");
+    squeezed(&badal_cloud_type_to_json, BADAL_CLOUD_CUMULONIMBUS, "a name's");
+    var m: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&m, 0);
+    badal_cloud_coverage_map_from_noise(&m, 3, 2, 1.0, 2.0, 500.0, 0.5, 4000.0, 7);
+    squeezed(&badal_cloud_coverage_map_to_json, &m, "a cover's");
+    badal_cloud_coverage_map_drop(&m);
+    var r: BadalRegion;
+    _badal_region_init(&r);
+    var p = alloc_via(&r, 3);
+    var q = alloc_via(&r, 8);
+    assert(p != 0 && q - p == 8 && (q & 7) == 0, "a piece after one of 3 bytes is 8-aligned");
+    store64(q, 0x1122334455667788);
+    var again = _badal_region_realloc(&r, q, 8, 64);
+    assert(again != q && load64(again) == 0x1122334455667788, "a longer piece starts with what the old one held");
+    assert_eq(r.refused, 0, "nothing was refused");
+    fl_fail_after(0);
+    p = alloc_via(&r, 5000);
+    fl_fail_after(-1);
+    assert(p == 0 && r.refused == 1, "a refusal is kept");
+    _badal_region_drop(&r);
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    names();
+    heights();
+    reasons();
+    reasons_of_others();
+    messages();
+    documents();
+    numbers();
+    states();
+    records();
+    grids();
+    shortages();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

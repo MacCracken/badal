@@ -7,24 +7,27 @@ static Answer lcl_answer(const double *a) {
     if (!(a[0] > -273.15) || !std::isfinite(a[0]) || !std::isfinite(a[1])) return Answer::fail(1);
     double spread = std::fabs(a[0] - a[1]);
     Precision more(500 + (spread > 0 && spread < 1 ? (long)(-std::log2(spread)) : 0));
-    Lcl l = lcl(R(a[0]) + K().kelvin, R(a[1]), R(a[2]));
+    Lcl l = lcl(R(a[0]) + K().kelvin, R(a[1]), a[1] >= a[0], R(a[2]));
     return l.code ? Answer::fail(l.code) : Answer().f(l.p).f(l.t).f(l.z);
 }
 
-// ASHRAE's balance as it is printed, solved for the bulb.
+// ASHRAE's balance as it is printed, times P - e_s(t*) so that it has no pole where water boils, solved for the bulb. Up to 2501/2.326 °C,
+// where its latent heat ends, it has one root (math.md): between the dry bulb, or where water boils if that is lower, and the vapour's pole.
 static Answer bulb(const double *a) {
     if (!(a[1] > 0 && a[1] <= 100)) return Answer::fail(3);
-    if (!(a[0] > -273.15) || !std::isfinite(a[0]) || a[0] > 814) return Answer::fail(1);
+    if (!(a[0] > -273.15) || !std::isfinite(a[0]) || a[0] > 1075) return Answer::fail(1);
     Precision more(900);
-    R t(a[0]), p(a[2]), full = es(t), eps("0.621945");
-    if (!(p > full) || !p.finite()) return Answer::fail(2);
+    R t(a[0]), p(a[2]), full = es(t), eps("0.621945"), e = R(a[1]) * full / R(100);
+    if (!(p > e) || !p.finite()) return Answer::fail(2);
     if (a[1] == 100 || mpfr_zero_p(full.v)) return one(t);
-    R e = R(a[1]) / R(100) * full, w = eps * e / (p - e);
+    R w = eps * e / (p - e);
     auto balance = [&](const R &d) {
         R x = t - d, s = es(x);
-        return w * (R(2501) + R("1.86") * t - R("4.186") * x) - (R(2501) - R("2.326") * x) * eps * s / (p - s) + R("1.006") * d;
+        return (w * (R(2501) + R("1.86") * t - R("4.186") * x) + R("1.006") * d) * (p - s) - (R(2501) - R("2.326") * x) * eps * s;
     };
-    return one(t - root(balance, (t + K().b) * R(1e-60), t + K().b));
+    R least("1e-700");
+    if (full >= p) { R x = ln(p / K().e0); least = t - K().b * x / (K().a - x); }
+    return one(t - root(balance, least, t + K().b));
 }
 
 // A parcel's temperature at a pressure, or the code.
@@ -32,13 +35,12 @@ static long parcel(const double *a, double target, R &t) {
     if (!(target > 0) || !std::isfinite(target)) return 2;
     if (!(a[0] > -273.15) || !std::isfinite(a[0]) || !std::isfinite(a[1])) return 1;
     R t0 = R(a[0]) + K().kelvin, p0(a[2]), p1(target);
-    Lcl l = lcl(t0, R(a[1]), p0);
+    Lcl l = lcl(t0, R(a[1]), a[1] >= a[0], p0);
     if (l.code) return l.code;
     if (p1 >= l.p) { t = t0 * pow(p1 / p0, K().r / K().cp); return 0; }
-    R change = ln(p1 / l.p);
-    Precision less(200);                                  // for the long way alone: a condensation level can cancel more than that
+    if (l.t > R(1e90)) return -999;                                                             // its cube is past where the limit holds
     Point end;
-    if (!moist(l.t, l.p, change, end)) return 2;
+    if (!moist(l.t, l.p, ln(p1 / l.p), end)) return 2;
     t = end.t;
     return 0;
 }
@@ -52,6 +54,7 @@ struct Cell { R v0, v1, t0, env0, rate; bool dry; };                            
 
 struct Parcel {
     R p0, t0;
+    bool steep;                                                                          // a level so hot that its line leaves a sliver of energy
     // The temperature, and its integral over the height, at s over a cell's foot.
     Point at(const Cell &c, const R &s) const {
         if (mpfr_zero_p(s.v)) return {c.t0, R(0)};
@@ -60,8 +63,8 @@ struct Parcel {
             return {t, (c.t0 - t) / k};
         }
         double off;
-        Point q = long_step(c.t0, p0 * exp(-c.v0), -s, off, 8);
-        if (off > 1e-26) throw std::runtime_error("truth: a cell is too long");
+        Point q = long_step(c.t0, p0 * exp(-c.v0), -s, off, steep ? 20 : 10);
+        if (off > (steep ? 1e-75 : 1e-32)) throw std::runtime_error("truth: a cell is too long");
         return {q.t, -q.area};
     }
     R lift(const Cell &c, const R &s) const { return at(c, s).t - c.env0 - c.rate * s; }
@@ -73,7 +76,7 @@ struct Parcel {
         return at(c, b).area - at(c, a).area - (c.env0 * (b - a) + c.rate * (b * b - a * a) / R(2));
     }
 };
-template <class F> R between(F f, R a, R b) {                                            // a root between two points of opposite signs
+template <class F> R between(F f, R a, R b, double settled) {                            // a root between two points of opposite signs
     bool up = f(a) < R(0);
     for (int i = 0; i < 24; i++) { R m = (a + b) / R(2); ((f(m) < R(0)) == up ? a : b) = m; }
     R fa = f(a), fb = f(b);
@@ -81,7 +84,7 @@ template <class F> R between(F f, R a, R b) {                                   
         if (mpfr_zero_p(fb.v) || mpfr_equal_p(fa.v, fb.v)) return b;
         R x = b - fb * (b - a) / (fb - fa), moved = abs(x - b);
         a = b, fa = fb, b = x, fb = f(x);
-        if (moved.d() < 1e-24) return x;
+        if (moved.d() < settled) return x;
     }
     throw std::runtime_error("truth: a crossing did not settle");
 }
@@ -93,10 +96,15 @@ static Answer sounding(const double *a) {
     for (int i = 0; i < n; i++) if (!(p[i] > 0) || !std::isfinite(p[i]) || (i && p[i] >= p[i - 1])) return Answer::fail(2);
     for (int i = 0; i < n; i++) if (!(t[i] > 0) || !std::isfinite(t[i])) return Answer::fail(1);
     if (!std::isfinite(a[1])) return Answer::fail(1);
-    Parcel q{R(p[0]), R(t[0])};
-    Lcl l = lcl(q.t0, R(a[1]) - K().kelvin, q.p0);
+    // The energy next to a level of H kelvin is as little as the square of the lift over H, and over a level an f64 thick 1e16 times less.
+    double hottest = *std::max_element(t, t + n);
+    if (t[0] > 1e90) return Answer::outside();                                                  // the parcel's cube is past where the limit holds
+    bool steep = hottest > 1e5;
+    Parcel q{R(p[0]), R(t[0]), steep};
+    double settled = steep ? 1e-120 : 1e-24;
+    Lcl l = lcl(q.t0, R(a[1]) - K().kelvin, a[1] >= t[0], q.p0);
     if (l.code) return Answer::fail(l.code);
-    Precision less(200);
+    Precision less(steep ? 600 + 2 * std::ilogb(hottest) : 320);
     R level = ln(q.p0 / l.p), here(0), now = q.t0;
     // Stretches of one sign, from the ground up.
     struct Stretch { R v0, v1, area; int sign; };
@@ -116,12 +124,12 @@ static Answer sounding(const double *a) {
             std::vector<R> marks{R(0)};
             auto split = [&](const R &from, const R &to) {
                 if ((q.lift(c, from) < R(0) && q.lift(c, to) > R(0)) || (q.lift(c, from) > R(0) && q.lift(c, to) < R(0)))
-                    marks.push_back(between([&](const R &x) { return q.lift(c, x); }, from, to));
+                    marks.push_back(between([&](const R &x) { return q.lift(c, x); }, from, to, settled));
             };
             bool same = !(y0 < R(0) && y1 > R(0)) && !(y0 > R(0) && y1 < R(0));
             bool turns = (d0 < R(0) && d1 > R(0)) || (d0 > R(0) && d1 < R(0));
             if (same && turns) {
-                R turn = between([&](const R &x) { return q.bend(c, x); }, R(0), s);
+                R turn = between([&](const R &x) { return q.bend(c, x); }, R(0), s, settled);
                 split(R(0), turn);
                 split(turn, s);
             } else split(R(0), s);
@@ -167,6 +175,13 @@ static void draw_sounding(std::mt19937_64 &g, double *a) {
         t[i] = std::max(195.0, t[i - 1] - lapse * z + wiggle * (unit() - 0.5));
         if (g() % 4 == 0) p[i] = std::round(p[i]), t[i] = std::round(t[i] * 10) / 10;
     }
+    if (g() % 10 == 0) {                                                                 // all of the energy between two levels some ulps apart
+        a[0] = n = 3;
+        p[1] = p[2] = ground * std::exp(-0.7 - 6 * unit());
+        for (int k = 1 + g() % 4; k > 0; k--) p[2] = std::nextafter(p[2], 0);
+        t[1] = t[0] + unit(), t[2] = 150 * unit() + 1e-3;
+        for (int i = 3; i < LEVELS; i++) p[i] = t[i] = 0;
+    }
     a[1] = t[0] - (g() % 8 ? 20 * unit() * unit() : -unit());                            // one in eight is saturated
     int wrong = g() % 60;
     if (wrong == 0) p[n - 1] = p[n - 2];
@@ -189,8 +204,8 @@ void register_lift() {
         a[1] = a[0] - s;
         a[2] = 60000 + 45000 * unit();
     }, lcl_answer);
-    add("badal_wet_bulb_temperature_psychrometric", {{'u', -60, 60, {0, 20, 30, 40, 100, 300, 814, 815, -243.5, -250, -273.15}},
-        {'u', 0, 100, {100, 50, 30, 0, 101, 1e-6}}, {'l', 1000, 200000, {101325, 80000, 611.2, 0, 1e9}}}, bulb);
+    add("badal_wet_bulb_temperature_psychrometric", {{'u', -60, 60, {0, 20, 30, 40, 100, 150, 300, 814, 815, 1050, 1075, 1076, -237.6, -243.5, -250, -273.15, INF, NaN}},
+        {'u', 0, 100, {100, 50, 30, 0, 101, 1e-6, NaN}}, {'l', 1000, 200000, {101325, 80000, 611.2, 0, 1e9, 1.1e9, INF, NaN}}}, bulb);
     add_drawn("badal_wet_bulb_near_saturation", [](std::mt19937_64 &g, double *a) {
         auto unit = [&] { return std::generate_canonical<double, 53>(g); };
         a[0] = g() % 3 ? -40 + 85 * unit() : 1e-9 * unit();
@@ -208,8 +223,8 @@ void register_lift() {
         {'l', 2000, 110000, {80000, 60000, 50000, 40000, -1}}}, [](const double *a) {
         if (!(a[0] > 0) || !std::isfinite(a[0])) return Answer::fail(1);
         for (int i = 1; i < 3; i++) if (!(a[i] > 0) || !std::isfinite(a[i])) return Answer::fail(2);
-        Precision less(200);
-        Point end{R(a[0]), R(0)};
+        if (a[0] > 1e90) return Answer::fail(-999);                                             // its cube is past where the limit holds
+        Point end;
         return moist(R(a[0]), R(a[1]), ln(R(a[2]) / R(a[1])), end) ? one(end.t) : Answer::fail(2);
     }, 5);
     add("badal_parcel_temperature", {celsius, dew, surface, target}, [](const double *a) {
@@ -217,11 +232,21 @@ void register_lift() {
         long code = parcel(a, a[3], t);
         return code ? Answer::fail(code) : one(t);
     }, 5);
-    add("badal_lifted_index_from_surface", {celsius, dew, surface, {'u', -45, 5, {-10, -15, 0}}}, [](const double *a) {
+    auto lifted = [](const double *a) {
         R t;
         long code = parcel(a, 50000, t);
         return code ? Answer::fail(code) : one(R(a[3]) + K().kelvin - t);
-    }, 5);
+    };
+    add("badal_lifted_index_from_surface", {celsius, dew, surface, {'u', -45, 5, {-10, -15, 0}}}, lifted, 5);
+    add_drawn("badal_lifted_index_near_parcel", [](std::mt19937_64 &g, double *a) {                  // the f64 nearest the parcel's, or near it
+        auto unit = [&] { return std::generate_canonical<double, 53>(g); };
+        a[0] = -10 + 45 * unit(), a[1] = a[0] - 15 * unit(), a[2] = 90000 + 15000 * unit();
+        if (g() % 2) a[0] = 28.81422443106911 + (g() % 2 ? 1 : -1) * std::pow(10, -2 - 5 * unit()), a[1] = a[0] - 5, a[2] = 100000;   // to 0 °C at 500 hPa
+        R t;
+        if (parcel(a, 50000, t)) return;
+        a[3] = (t - K().kelvin).d();
+        if (g() % 2) a[3] += std::ldexp(a[3], -10 - (int)(g() % 36));
+    }, lifted, 10);
     add("badal_classify_stability", {{'u', 0.004, 0.012, {0.0098, 0.006, 0.0101, 0.0095, 0.0063, 0.0057, NaN, INF}}, {'i', 0, 1, {}}}, [](const double *a) {
         R off = R(a[0]) - R(a[1] != 0 ? "0.006" : "0.0098");
         return Answer().n(abs(off) < R("0.0003") ? 1 : off > R(0) ? 2 : 0);

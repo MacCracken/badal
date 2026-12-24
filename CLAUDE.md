@@ -19,7 +19,7 @@ kiran/joshua (game weather), bhava 1.5 (planetary conditions → personality), p
 0. Read roadmap, CHANGELOG, and open issues — know what was intended before auditing what was built
 1. Test + benchmark sweep
 2. Cleanliness check: `bash scripts/hygiene.sh` (fmt, lint, doc, vet)
-3. Baseline benchmarks (`./scripts/bench-history.sh`)
+3. Baseline benchmarks (`./scripts/bench-history.sh`; with the version as its label for a release, which writes the page)
 4. Internal deep review — gaps, optimizations, security, logging/errors, docs
 5. External research — domain completeness, missing capabilities, best practices, world-class accuracy
 6. Cleanliness check — must be clean after review
@@ -39,7 +39,7 @@ kiran/joshua (game weather), bhava 1.5 (planetary conditions → personality), p
 8. Run benchmarks again — prove the wins
 9. If review heavy → return to step 5
 10. Documentation — update CHANGELOG, roadmap, docs
-11. Version check — `bash scripts/version-bump.sh X.Y.Z` sets VERSION and the bundles; the recipe in sync
+11. Version check — `bash scripts/version-bump.sh X.Y.Z` sets VERSION, the bundles and the documents that name the current tag; the changelog's section comes first. After the release, the marketplace recipe (`marketplace/badal.cyml` in the zugot repository) in sync
 12. Return to step 1
 
 ### Task Sizing

@@ -56,8 +56,9 @@ fn _badal_isa_pressure_td(r: *BadalTd, h: *BadalTd): i64 {
     return _badal_td_mul(r, r, _badal_isa(i, _BADAL_ISA_PRESSURE));
 }
 
-# r = the altitude (m) at which the standard atmosphere has the value x, above 0, in `column`: the inverse, layer by
-# layer, of the pressure or the density, whose inverse power is in the column `power`.
+# r = the altitude (m) at which the standard atmosphere has the value x in `column`: the inverse, layer by layer, of the
+# pressure or the density, whose inverse power is in the column `power`. The highest layer is isothermal, so that x = 0
+# is at the logarithm's +∞, and an x below 0 has a NaN.
 fn _badal_isa_altitude_td(r: *BadalTd, x: *BadalTd, column, power): i64 {
     var i = 0;                           # the highest layer whose base has at least x
     while (i + 1 < _BADAL_ISA_LAYERS && _badal_td_lt(x, _badal_isa(i + 1, column)) == 1) { i = i + 1; }
@@ -111,10 +112,11 @@ fn badal_standard_density(altitude_m: f64): f64 {
 }
 
 # The geopotential altitude (m) of a geometric one above mean sea level: r₀z/(r₀ + z). Geometric 86 km is 84 852 m.
-# A NaN at or below the Earth's centre, z ≤ -r₀.
+# A NaN at or below the Earth's centre, z ≤ -r₀, and r₀ for an infinite one.
 #must_use
 fn badal_geopotential_altitude(geometric_m: f64): f64 {
     if (geometric_m <= -BADAL_EARTH_RADIUS) { return F64_NAN; }
+    if (geometric_m > 0.0 && f64_is_finite(geometric_m) == 0) { return BADAL_EARTH_RADIUS; }
     var r: BadalTd;
     var d: BadalTd;
     _badal_td_prod_dd(&r, BADAL_EARTH_RADIUS, geometric_m);
@@ -124,10 +126,11 @@ fn badal_geopotential_altitude(geometric_m: f64): f64 {
 }
 
 # The geometric altitude (m) of a geopotential one: r₀h/(r₀ - h). A NaN for h ≥ r₀, which no finite altitude
-# reaches.
+# reaches, and -r₀ for -∞.
 #must_use
 fn badal_geometric_altitude(geopotential_m: f64): f64 {
     if (geopotential_m >= BADAL_EARTH_RADIUS) { return F64_NAN; }
+    if (geopotential_m < 0.0 && f64_is_finite(geopotential_m) == 0) { return -BADAL_EARTH_RADIUS; }
     var r: BadalTd;
     var d: BadalTd;
     _badal_td_prod_dd(&r, BADAL_EARTH_RADIUS, geopotential_m);
@@ -174,22 +177,21 @@ fn _badal_potential_temperature_td(r: *BadalTd, temperature_k: f64, pressure_pa:
     return _badal_td_mul_d(r, r, temperature_k);
 }
 
-# The potential temperature (K), the parcel's if it is brought to 1000 hPa adiabatically: T (P₀/P)^(R/cp). 0 for a
-# pressure at or below 0.
+# The potential temperature (K), the parcel's if it is brought to 1000 hPa adiabatically: T (P₀/P)^(R/cp). From a
+# pressure of 0 that is +∞; for one below 0, which no air has, it is 1.x's 0.
 #must_use
 fn badal_potential_temperature(temperature_k: f64, pressure_pa: f64): f64 {
-    if (pressure_pa <= 0.0) { return 0.0; }
+    if (pressure_pa < 0.0) { return 0.0; }
     var r: BadalTd;
     _badal_potential_temperature_td(&r, temperature_k, pressure_pa);
     return _badal_td_round(&r);
 }
 
 # The pressure altitude (geopotential m): where the standard atmosphere has this pressure, the inverse of
-# badal_standard_pressure in every layer. Negative above the standard's sea-level pressure; 0 for a pressure at or below
-# 0.
+# badal_standard_pressure in every layer. Negative above the standard's sea-level pressure, +∞ for a pressure of 0 and a
+# NaN for one below it.
 #must_use
 fn badal_pressure_altitude(pressure_pa: f64): f64 {
-    if (pressure_pa <= 0.0) { return 0.0; }
     var r: BadalTd;
     var p: BadalTd;
     _badal_td_set(&p, pressure_pa);
@@ -198,13 +200,17 @@ fn badal_pressure_altitude(pressure_pa: f64): f64 {
 }
 
 # The density altitude (geopotential m): where the standard atmosphere has the density of dry air at this pressure and
-# temperature. At the standard's own temperature it is the pressure altitude. 0 for a pressure or a temperature at or
-# below 0.
+# temperature. At the standard's own temperature it is the pressure altitude. +∞ for a pressure of 0, -∞ for a
+# temperature of absolute zero, and a NaN for a pressure or a temperature below 0, or where both are 0.
 #must_use
 fn badal_density_altitude(pressure_pa: f64, temperature_k: f64): f64 {
-    if (temperature_k <= 0.0 || pressure_pa <= 0.0) { return 0.0; }
+    if (temperature_k < 0.0) { return F64_NAN; }
+    if (temperature_k == 0.0 && pressure_pa > 0.0) { return F64_NEG_INFINITY; }         # air without end in density
     var r: BadalTd;
     var rho: BadalTd;
+    _badal_td_prod_dd(&r, pressure_pa, 5763.0);          # P/T is 101325/288.15 at 0 m, where the answer is 0
+    _badal_td_prod_dd(&rho, temperature_k, 2026500.0);
+    if (r.h == rho.h && r.m == rho.m && r.h > 0.0 && f64_is_finite(r.h) == 1) { return 0.0; }
     _badal_air_density_td(&rho, pressure_pa, temperature_k);
     _badal_isa_altitude_td(&r, &rho, _BADAL_ISA_DENSITY, _BADAL_ISA_DENSITY_INVERSE);
     return _badal_td_round(&r);
@@ -216,17 +222,25 @@ fn badal_density_altitude(pressure_pa: f64, temperature_k: f64): f64 {
 # badal_atmospheric_state_new makes one that is checked; the functions that take one count on that.
 struct BadalAtmosphericState { temperature_k: f64; pressure_pa: f64; humidity_percent: f64; altitude_m: f64; }
 
+# 1 for a number below 0, by its bits: a processor told to take the least numbers for 0 would let them by as 0.
+#must_use
+fn _badal_state_negative(x: f64): i64 {
+    var bits = load64(&x);
+    return bits < 0 && (bits << 1) != 0;
+}
+
 # Puts the state at `out`. The temperature must be finite and above absolute zero, the pressure finite and not negative,
 # the humidity in [0, 100] and the altitude finite; otherwise the code of the first that is not, and `out` is as it was.
 fn badal_atmospheric_state_new(out: *BadalAtmosphericState, temperature_k: f64, pressure_pa: f64, humidity_percent: f64,
   altitude_m: f64, err: *BadalError): i64 {
     var e = _badal_check_kelvin(temperature_k, err);
     if (e != BADAL_ERR_NONE) { return e; }
-    if (f64_is_finite(pressure_pa) == 0 || pressure_pa < 0.0) {
+    if (f64_is_finite(pressure_pa) == 0 || _badal_state_negative(pressure_pa) == 1) {
         return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE, "{} Pa is not a finite, non-negative pressure",
           load64(&pressure_pa), 0);
     }
-    if (f64_is_finite(humidity_percent) == 0 || humidity_percent < 0.0 || humidity_percent > 100.0) {
+    if (f64_is_finite(humidity_percent) == 0 || _badal_state_negative(humidity_percent) == 1
+      || humidity_percent > 100.0) {
         return _badal_fail(err, BADAL_ERR_INVALID_HUMIDITY, "{}% is outside [0, 100]", load64(&humidity_percent), 0);
     }
     if (f64_is_finite(altitude_m) == 0) {

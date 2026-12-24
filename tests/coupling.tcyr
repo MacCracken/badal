@@ -54,6 +54,8 @@ fn fastest(): f64 {
 # rust src/coupling.rs: atmospheric_grid_too_small_errors
 fn settings() {
     test_group("settings and grids");
+    assert(flow.cell_size_m == 1000.0 && flow.dt == 1.0 && flow.viscosity == 0.000015 && flow.vorticity_confinement
+      == 0.0 && flow.smagorinsky_cs == 0.15, "the settings to start from");
     badal_grid_config(cfg, sea, flow);
     assert(cfg.dt == 1.0 && cfg.use_multigrid == 1 && cfg.use_bfecc == 1, "a slice's settings");
     var theta: f64 = badal_potential_temperature(288.15, 101325.0);
@@ -71,8 +73,28 @@ fn settings() {
         i = i + 1;
     }
     assert(warm == 0 && fastest() == 0.0, "... at rest and no warmer than its surroundings");
+    same(grid.dx, 1000.0, "... of a kilometre");
     PvFluidGrid_drop(grid);
     assert_eq(badal_atmospheric_grid(grid, 2, 2, flow, err), BADAL_ERR_COMPUTATION, "2 by 2 cells are too few");
+    var own: BadalAtmoFlowConfig;
+    own.cell_size_m = 250.0;
+    own.dt = 2.0;
+    own.viscosity = 0.5;
+    own.vorticity_confinement = 0.25;
+    own.smagorinsky_cs = 0.125;
+    var both = 0;
+    while (both < 2) {
+        memset(cfg, 0, sizeof(PvGridConfig));
+        if (both == 0) { badal_horizontal_grid_config(cfg, &own); } else { badal_grid_config(cfg, sea, &own); }
+        assert(cfg.dt == 2.0 && cfg.viscosity == 0.5 && cfg.vorticity_confinement == 0.25 && cfg.smagorinsky_cs
+          == 0.125, "a caller's settings all go to pravash");
+        assert(cfg.boundary == PV_BOUNDARY_CONDITION_FREE_SLIP && cfg.use_multigrid == 1 && cfg.use_bfecc == 1
+          && cfg.ambient_density == 0.0, "... with badal's own");
+        both = both + 1;
+    }
+    badal_atmospheric_grid(grid, 6, 5, &own, err);
+    assert(grid.dx == 250.0 && grid.nx == 6 && grid.ny == 5, "... and the cell's size to the grid");
+    PvFluidGrid_drop(grid);
 }
 
 # Steps a slice of n by n cells, warmer by `more` K from cell (x0, y0) up to (x1, y1), and leaves it in `grid`.
@@ -160,6 +182,83 @@ fn coriolis() {
     PvFluidGrid_drop(grid);
 }
 
+# A level plane of 6 by 5 cells of 1 km, each with a wind of its own.
+fn uneven() {
+    var answer, refusal = PvFluidGrid_new(6, 5, 1000.0, grid);
+    assert(answer == Ok, "a level grid of 6 by 5 cells");
+    var i = 0;
+    while (i < 30) {
+        put(grid.vx.data, i, own_u(i));
+        put(grid.vy.data, i, own_v(i));
+        i = i + 1;
+    }
+    return 0;
+}
+fn own_u(i): f64 { return f64_from(i % 7 - 3); }
+fn own_v(i): f64 { return f64_from(i % 5 - 2); }
+
+# How many cells of `uneven` have another wind than they began with.
+fn moved() {
+    var n = 0;
+    var i = 0;
+    while (i < 30) {
+        if ((cell(grid.vx.data, i) == own_u(i) && cell(grid.vy.data, i) == own_v(i)) == 0) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+var none: f64[3];
+# Turns by 1.458423e-4 sin φ dt rad: φ and dt, then the angle's exact cosine and sine, rounded.
+var turn: f64[12] = {
+    0.5, 10000.0, 0.7653539490896016, 0.643609611964389,
+    0.785, 1000000000000000000.0, 0.9053553463450927, -0.4246547972699204,
+    -1.2, 10000000000000000000000000000000000000000.0, 0.8832670852308652, 0.46887019114865,
+};
+
+# What no angle, and an angle of any size, does to every cell.
+fn turns() {
+    test_group("turns of any size");
+    uneven();
+    none[0] = F64_NAN;
+    none[1] = F64_POS_INF;
+    none[2] = -none[1];
+    var i = 0;
+    while (i < 3) {
+        assert_eq(badal_apply_coriolis(grid, none[i], 1.0), BADAL_ERR_INVALID_PARAMETER, "a latitude that is none");
+        assert_eq(badal_apply_coriolis(grid, 0.5, none[i]), BADAL_ERR_INVALID_PARAMETER, "a time that is none");
+        i = i + 1;
+    }
+    assert_eq(badal_apply_coriolis(grid, 0.0, none[1]), BADAL_ERR_INVALID_PARAMETER, "... on the equator too");
+    assert_eq(moved(), 0, "... each leaves the wind as it was");
+    assert_eq(badal_apply_coriolis(grid, 0.0, 1000000000000000000000.0), BADAL_ERR_NONE, "the equator turns nothing");
+    assert_eq(moved(), 0, "... however long");
+    var k = 0;
+    while (k < 3) {
+        assert_eq(badal_apply_coriolis(grid, turn[4 * k], turn[4 * k + 1]), BADAL_ERR_NONE, "a turn");
+        var bad = 0;
+        i = 0;
+        while (i < 30) {
+            var u: f64 = own_u(i) * turn[4 * k + 2] + own_v(i) * turn[4 * k + 3];
+            var v: f64 = own_v(i) * turn[4 * k + 2] - own_u(i) * turn[4 * k + 3];
+            if ((f64_abs(cell(grid.vx.data, i) - u) < 0.000000000000002) == 0) { bad = bad + 1; }
+            if ((f64_abs(cell(grid.vy.data, i) - v) < 0.000000000000002) == 0) { bad = bad + 1; }
+            i = i + 1;
+        }
+        assert_eq(bad, 0, "... of every cell's own wind");
+        PvFluidGrid_drop(grid);
+        uneven();
+        k = k + 1;
+    }
+    PvFluidGrid_drop(grid);
+    plane(8.6975811763574189, 11.968006847934994);
+    badal_apply_coriolis(grid, 1.245, 86400.0);
+    var last: f64 = -0.0000000000000000000000000000000011406005552174292;
+    same(cell(grid.vx.data, 0), last, "a wind turned on to the north has what is left of its east");
+    same(cell(grid.vx.data, 63), last, "... in the last cell too");
+    PvFluidGrid_drop(grid);
+}
+
 var pa: f64[64];
 var wrong: f64[4] = { 0.0, -1.0, 0.0, 0.0 };
 
@@ -189,6 +288,64 @@ fn gradients() {
     less(0.0, cell(grid.vx.data, 36), "... from high to low");
     same(cell(grid.vx.data, 0), 0.0, "... inside the edge");
     PvFluidGrid_drop(grid);
+}
+
+# A field that differs along both axes, on a grid that is not square: P = 3 x² + 7 y² + x y (Pa) at cell (x, y), so that
+# -ΔP/(2 ρ dx) dt is -(12 x + 2 y)/2000 along x and -(28 y + 2 x)/2000 along y for 1 kg/m³ and 1 s.
+fn slopes() {
+    test_group("the pressure's gradient in each cell");
+    uneven();
+    fill(grid.vx.data, 30, 0.0);
+    fill(grid.vy.data, 30, 0.0);
+    var i = 0;
+    while (i < 30) {
+        var x = i % 6;
+        var y = i / 6;
+        pa[i] = f64_from(3 * x * x + 7 * y * y + x * y);
+        i = i + 1;
+    }
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 29, 1.0, 1.0, err), BADAL_ERR_COMPUTATION, "a pressure short");
+    grid.vy.len = 29;
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 30, 1.0, 1.0, err), BADAL_ERR_COMPUTATION, "a north wind short");
+    grid.vy.len = 30;
+    grid.vx.len = 29;
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 30, 1.0, 1.0, err), BADAL_ERR_COMPUTATION, "an east wind short");
+    grid.vx.len = 30;
+    same(fastest(), 0.0, "... each leaves the wind as it was");
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 30, 1.0, 1.0, err), BADAL_ERR_NONE, "a push");
+    var inner = 0;
+    var edge = 0;
+    i = 0;
+    while (i < 30) {
+        var x = i % 6;
+        var y = i / 6;
+        var u: f64 = 0.0;
+        var v: f64 = 0.0;
+        var inside_it = x > 0 && x < 5 && y > 0 && y < 4;
+        if (inside_it) {
+            u = f64_from(0 - (12 * x + 2 * y)) / 2000.0;
+            v = f64_from(0 - (28 * y + 2 * x)) / 2000.0;
+        }
+        if ((cell(grid.vx.data, i) == u && cell(grid.vy.data, i) == v) == 0) {
+            if (inside_it) { inner = inner + 1; } else { edge = edge + 1; }
+        }
+        i = i + 1;
+    }
+    assert_eq(inner, 0, "each cell inside the edge is pushed by its own neighbours");
+    assert_eq(edge, 0, "... and none on it");
+    PvFluidGrid_drop(grid);
+    # 39.0625 Pa over 500 m undo 0.4375 m/s in 7 s.
+    var answer, refusal = PvFluidGrid_new(4, 4, 250.0, grid);
+    fill(grid.vx.data, 16, 0.4375);
+    i = 0;
+    while (i < 16) { pa[i] = f64_from(i % 4) * 19.53125; i = i + 1; }
+    badal_apply_pressure_gradient(grid, &pa, 16, 1.25, 7.0, err);
+    same(cell(grid.vx.data, 5), 0.0, "a push that undoes the wind leaves nothing of it");
+    PvFluidGrid_drop(grid);
+    memset(grid, 0, sizeof(PvFluidGrid));
+    grid.dx = 1000.0;
+    grid.ny = 0x4000000000000000;
+    assert_eq(badal_apply_pressure_gradient(grid, &pa, 0, 1.0, 1.0, err), BADAL_ERR_NONE, "rows without a cell");
 }
 
 var rain: f64[16];
@@ -226,6 +383,31 @@ fn floods() {
     badal_add_rainfall(&w, &rain, 16, 2.0, err);
     same(cell(w.height.data, 0), 0.51, "rain on dry ground lies on it");
     PvShallowWater_drop(&w);
+    var own: f64[20];                                    # i m/h in cell i of 5 by 4
+    i = 0;
+    while (i < 20) { own[i] = f64_from(1000 * i); i = i + 1; }
+    assert_eq(badal_flood_from_rainfall(&w, 5, 4, 50.0, &own, 20, 1.0, err), BADAL_ERR_NONE, "a cloudburst");
+    var odd = 0;
+    i = 0;
+    while (i < 20) {
+        if ((cell(w.height.data, i) == f64_from(i)) == 0) { odd = odd + 1; }
+        i = i + 1;
+    }
+    assert(w.nx == 5 && w.ny == 4 && w.dx == 50.0 && odd == 0, "... each cell under its own rain");
+    badal_add_rainfall(&w, &own, 20, 2.0, err);
+    i = 0;
+    while (i < 20) {
+        if ((cell(w.height.data, i) == f64_from(3 * i)) == 0) { odd = odd + 1; }
+        i = i + 1;
+    }
+    assert_eq(odd, 0, "... and under what it gets after");
+    PvShallowWater_drop(&w);
+    memset(&w, 1, sizeof(PvShallowWater));
+    assert_eq(badal_flood_from_rainfall(&w, 5, 4, 50.0, &own, 19, 1.0, err), BADAL_ERR_COMPUTATION, "a rate short");
+    assert(w.nx == 0 && w.height.data == 0 && w.height.len == 0, "... and `out` holds nothing");
+    memset(&w, 1, sizeof(PvShallowWater));
+    badal_flood_from_rainfall(&w, 5, 4, 50.0, &own, 20, -1.0, err);
+    assert(w.nx == 0 && w.height.data == 0 && w.height.len == 0, "... nor after a time that is none");
 }
 
 # rust src/coupling.rs: extract_wind_vectors_matches_components, extract_wind_field_returns_correct_size
@@ -256,6 +438,27 @@ fn winds() {
     var from: f64 = load64(b.ptr);
     assert(speed == 5.0 && from == 270.0, "... a westerly of 5 m/s");
     PvFluidGrid_drop(grid);
+    uneven();
+    badal_extract_wind_field(grid, &a, &b);
+    assert(a.len == 30 && b.len == 30 && memeq(a.ptr, grid.vx.data, 240) == 1 && memeq(b.ptr, grid.vy.data, 240) == 1,
+      "each component of winds that differ");
+    badal_extract_wind_speed_direction(grid, &a, &b);
+    i = 0;
+    while (i < 30) {
+        speed = badal_wind_speed(own_u(i), own_v(i));
+        from = badal_wind_direction(own_u(i), own_v(i));
+        if ((cell(a.ptr, i) == speed && cell(b.ptr, i) == from) == 0) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert(a.len == 30 && b.len == 30 && bad == 0, "... and each cell's own speed and direction");
+    badal_extract_wind_vectors(grid, &a);
+    i = 0;
+    while (i < 30) {
+        if ((cell(a.ptr, 2 * i) == own_u(i) && cell(a.ptr, 2 * i + 1) == own_v(i)) == 0) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert(a.len == 30 && bad == 0, "... and vector");
+    PvFluidGrid_drop(grid);
     badal_buf_drop(&a);
     badal_buf_drop(&b);
 }
@@ -272,7 +475,9 @@ fn main(): i64 {
     settings();
     bubbles();
     coriolis();
+    turns();
     gradients();
+    slopes();
     floods();
     winds();
     return finish(live);

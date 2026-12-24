@@ -49,11 +49,14 @@ fn answer(k, a, out): i64 {
 # ── the triple-double layer ─────────────────────────────────────────────────────────────────────────────────────────
 
 fn td_add(a, out): i64 { return _badal_td_add(out, a, a + 24); }
+fn td_sub(a, out): i64 { return _badal_td_sub(out, a, a + 24); }
 fn td_mul(a, out): i64 { return _badal_td_mul(out, a, a + 24); }
 fn td_div(a, out): i64 { return _badal_td_div(out, a, a + 24); }
 fn td_sqrt(a, out): i64 { return _badal_td_sqrt(out, a); }
 fn td_exp(a, out): i64 { return _badal_td_exp(out, a); }
 fn td_ln(a, out): i64 { return _badal_td_ln(out, a); }
+fn td_expm1(a, out): i64 { return _badal_td_expm1(out, a); }
+fn td_ln1p(a, out): i64 { return _badal_td_ln1p(out, a); }
 fn td_pow(a, out): i64 { return _badal_td_pow(out, a, a + 24); }
 fn td_sin(a, out): i64 { var c: BadalTd; return _badal_td_sincos_d(out, &c, load64(a)); }
 fn td_cos(a, out): i64 { var s: BadalTd; return _badal_td_sincos_d(&s, out, load64(a)); }
@@ -67,6 +70,7 @@ fn td_round_f32(a, out): i64 { store64(out, _badal_td_round_f32(a)); return 0; }
 
 fn add_td() {
     add("td.add", &td_add, 0);
+    add("td.sub", &td_sub, 0);
     add("td.mul", &td_mul, 0);
     add("td.div", &td_div, 0);
     add("td.sqrt", &td_sqrt, 0);
@@ -74,6 +78,10 @@ fn add_td() {
     add("td.exp_small", &td_exp, 0);
     add("td.ln", &td_ln, 0);
     add("td.ln_small", &td_ln, 0);
+    add("td.ln1p", &td_ln1p, 0);
+    add("td.ln1p_small", &td_ln1p, 0);
+    add("td.expm1", &td_expm1, 0);
+    add("td.expm1_small", &td_expm1, 0);
     add("td.pow", &td_pow, 0);
     add("td.sin", &td_sin, 0);
     add("td.cos", &td_cos, 0);
@@ -99,6 +107,30 @@ fn w_state_new(a, out): i64 {
     store64(out + 8, load64(&t));
     return 0;
 }
+# A state's temperature, pressure, humidity and altitude as results, by their accessors.
+fn state_to(out, s: *BadalAtmosphericState): i64 {
+    var t: f64 = badal_atmospheric_state_temperature_k(s);
+    var p: f64 = badal_atmospheric_state_pressure_pa(s);
+    var rh: f64 = badal_atmospheric_state_humidity_percent(s);
+    var h: f64 = badal_atmospheric_state_altitude_m(s);
+    store64(out, load64(&t));
+    store64(out + 8, load64(&p));
+    store64(out + 16, load64(&rh));
+    store64(out + 24, load64(&h));
+    return 0;
+}
+fn w_state_at(a, out): i64 {
+    var s: BadalAtmosphericState;
+    var e = badal_atmospheric_state_at_altitude(&s, load64(a));
+    state_to(out, &s);
+    return e;
+}
+fn w_state_sea(a, out): i64 {
+    var s: BadalAtmosphericState;
+    var e = badal_atmospheric_state_sea_level(&s);
+    state_to(out, &s);
+    return e;
+}
 fn w_geostrophic_wind(a, out): i64 { badal_geostrophic_wind(out, a, load64(a + 16), load64(a + 24)); return 0; }
 fn w_dew_point(a, out): i64 { store64(out, badal_dew_point(load64(a), load64(a + 8), out + 8)); return 0; }
 fn w_beaufort(a, out): i64 { store64(out, badal_beaufort_scale(load64(a))); return 0; }
@@ -115,6 +147,13 @@ fn w_precipitation_type(a, out): i64 {
     store64(out, badal_precipitation_type(f64_to(cloud), load64(a + 8), load64(a + 16), load64(a + 24)));
     return 0;
 }
+fn w_base_range(a, out): i64 {
+    var cloud: f64 = load64(a);
+    var low, high = badal_cloud_type_typical_base_range(f64_to(cloud));
+    store64(out, load64(&low));
+    store64(out + 8, load64(&high));
+    return 0;
+}
 fn w_intensity(a, out): i64 { store64(out, badal_classify_intensity(load64(a))); return 0; }
 
 fn add_air() {
@@ -129,6 +168,8 @@ fn add_air() {
     add("badal_pressure_altitude", &badal_pressure_altitude, 1);
     add("badal_density_altitude", &badal_density_altitude, 2);
     add("badal_atmospheric_state_new", &w_state_new, 0);
+    add("badal_atmospheric_state_at_altitude", &w_state_at, 0);
+    add("badal_atmospheric_state_sea_level", &w_state_sea, 0);
     add("badal_barometric_pressure", &badal_barometric_pressure, 3);
     add("badal_pressure_gradient_force", &badal_pressure_gradient_force, 2);
     add("badal_geostrophic_wind_speed", &badal_geostrophic_wind_speed, 3);
@@ -152,11 +193,14 @@ fn add_air() {
     add("badal_wind_speed", &badal_wind_speed, 2);
     add("badal_log_wind_profile", &badal_log_wind_profile, 4);
     add("badal_cloud_base_altitude", &badal_cloud_base_altitude, 2);
+    add("badal_lifting_condensation_level", &badal_lifting_condensation_level, 2);
+    add("badal_cloud_type_typical_base_range", &w_base_range, 0);
     add("badal_rain_rate", &w_rain_rate, 0);
     add("badal_precipitation_type", &w_precipitation_type, 0);
     add("badal_classify_intensity", &w_intensity, 0);
     add("badal_accumulation", &badal_accumulation, 2);
     add("badal_snow_accumulation", &badal_snow_accumulation, 2);
+    add("badal_snow_liquid_ratio", &badal_snow_liquid_ratio, 1);
     add("badal_freezing_level", &badal_freezing_level, 1);
     return 0;
 }
@@ -199,6 +243,7 @@ fn add_lift() {
     add("badal_moist_adiabat_temperature", &w_moist, 0);
     add("badal_parcel_temperature", &w_parcel, 0);
     add("badal_lifted_index_from_surface", &w_lifted, 0);
+    add("badal_lifted_index_near_parcel", &w_lifted, 0);
     add("badal_classify_stability", &w_stability, 0);
     add("badal_cape_simple", &badal_cape_simple, 3);
     add("badal_cin_simple", &badal_cin_simple, 3);
@@ -259,6 +304,7 @@ fn add_sun() {
     add("badal_clear_sky_irradiance", &badal_clear_sky_irradiance, 2);
     add("badal_cloud_attenuated_irradiance", &badal_cloud_attenuated_irradiance, 2);
     add("badal_longwave_emission", &badal_longwave_emission, 2);
+    add("badal_atmospheric_longwave", &badal_atmospheric_longwave, 2);
     add("badal_net_radiation", &badal_net_radiation, 4);
     add("badal_diurnal_temperature_range", &badal_diurnal_temperature_range, 2);
     add("badal_equilibrium_temperature", &badal_equilibrium_temperature, 2);
@@ -268,6 +314,7 @@ fn add_sun() {
     add("badal_sea_land_breeze", &badal_sea_land_breeze, 3);
     add("badal_sea_breeze_penetration_km", &badal_sea_breeze_penetration_km, 2);
     add("badal_katabatic_wind", &badal_katabatic_wind, 4);
+    add("badal_anabatic_wind", &badal_anabatic_wind, 4);
     add("badal_valley_wind_phase", &badal_valley_wind_phase, 1);
     add("badal_urban_heat_island", &badal_urban_heat_island, 3);
     add("badal_canyon_temperature_excess", &badal_canyon_temperature_excess, 2);
@@ -279,6 +326,7 @@ fn add_sun() {
     add("badal_energy_helicity_index", &badal_energy_helicity_index, 2);
     add("badal_classify_threat", &w_threat, 0);
     add("badal_altitude_to_isa", &w_isa, 0);
+    add("badal_wind_at_height", &badal_wind_at_height, 4);
     add("badal_altitude_to_viscosity", &badal_altitude_to_viscosity, 1);
     add("badal_atmosphere_to_speed_of_sound", &badal_atmosphere_to_speed_of_sound, 2);
     add("badal_atmosphere_to_absorption_db_km", &badal_atmosphere_to_absorption_db_km, 3);
@@ -372,6 +420,23 @@ fn w_layer(a, out): i64 {
     return e;
 }
 
+# A map's rate in its last cell, its greatest rate, where it is, its spacing and its type, of 3 by 2 cells.
+fn w_rain_map(a, out): i64 {
+    var m: BadalPrecipitationMap;
+    badal_precipitation_map_init(&m, 0);
+    var e = badal_precipitation_map_uniform(&m, 3, 2, single(a, 0), single(a, 1), single(a, 2), single(a, 3),
+      whole(a + 32));
+    if (e == 0) {
+        copy32(out, 0, m.rates.ptr + 20);
+        put32(out, 1, m.max_rate);
+        put32(out, 2, m.origin_z);
+        put32(out, 3, m.spacing);
+        store64(out + 32, m.precip_type);
+    }
+    badal_precipitation_map_drop(&m);
+    return e;
+}
+
 # The state of the first three arguments: a temperature, a pressure and a humidity.
 fn state_of(s: *BadalAtmosphericState, a): i64 { return badal_atmospheric_state_new(s, load64(a), load64(a + 8),
       load64(a + 16), 0.0, 0); }
@@ -422,6 +487,45 @@ fn w_grid_config(a, out): i64 {
     badal_grid_config(&g, &s, &c);
     return put(out, 0, g.buoyancy_alpha);
 }
+fn w_flow_default(a, out): i64 {
+    var c: BadalAtmoFlowConfig;
+    var e = badal_atmo_flow_config_default(&c);
+    put(out, 0, c.cell_size_m);
+    put(out, 1, c.dt);
+    put(out, 2, c.viscosity);
+    put(out, 3, c.vorticity_confinement);
+    put(out, 4, c.smagorinsky_cs);
+    return e;
+}
+fn w_horizontal_config(a, out): i64 {
+    var c: BadalAtmoFlowConfig;
+    var g: PvGridConfig;
+    badal_atmo_flow_config_default(&c);
+    memcpy(&c + offsetof(BadalAtmoFlowConfig, dt), a, 32);               # what comes after the cell's size
+    var e = badal_horizontal_grid_config(&g, &c);
+    put(out, 0, g.dt);
+    put(out, 1, g.viscosity);
+    put(out, 2, g.vorticity_confinement);
+    put(out, 3, g.smagorinsky_cs);
+    put(out, 4, g.buoyancy_alpha);
+    return e;
+}
+fn w_grid(a, out): i64 {
+    var c: BadalAtmoFlowConfig;
+    var g: PvFluidGrid;
+    badal_atmo_flow_config_default(&c);
+    var cell: f64 = load64(a + 16);
+    c.cell_size_m = cell;
+    var e = badal_atmospheric_grid(&g, whole(a), whole(a + 8), &c, 0);
+    if (e != 0) { return e; }
+    store64(out, g.nx);
+    store64(out + 8, g.ny);
+    put(out, 2, g.dx);
+    store64(out + 24, g.density.len);
+    store64(out + 32, load64(g.density.data + 8 * (g.density.len - 1)));
+    PvFluidGrid_drop(&g);
+    return e;
+}
 fn grid_of(g: *PvFluidGrid, dx: f64): i64 {
     var t, v = PvFluidGrid_new(4, 4, dx, g);
     if (t == Err) { return 100 + v; }
@@ -439,11 +543,40 @@ fn w_coriolis(a, out): i64 {
     PvFluidGrid_drop(&g);
     return e;
 }
+# A cell's wind as the three extractions give it: how 0 its components, 1 the vector, 2 its speed and direction.
+fn wind_from(a, out, how): i64 {
+    var g: PvFluidGrid;
+    var one: BadalBuf;
+    var two: BadalBuf;
+    var e = grid_of(&g, 1000.0);
+    if (e != 0) { return e; }
+    badal_buf_init(&one, 0);
+    badal_buf_init(&two, 0);
+    store64(g.vx.data + 40, load64(a));
+    store64(g.vy.data + 40, load64(a + 8));
+    if (how == 0) { e = badal_extract_wind_field(&g, &one, &two); }
+    if (how == 1) { e = badal_extract_wind_vectors(&g, &one); }
+    if (how == 2) { e = badal_extract_wind_speed_direction(&g, &one, &two); }
+    if (e == 0 && how == 1) { memcpy(out, one.ptr + 80, 16); }
+    if (e == 0 && how != 1) {
+        store64(out, load64(one.ptr + 40));
+        store64(out + 8, load64(two.ptr + 40));
+    }
+    badal_buf_drop(&one);
+    badal_buf_drop(&two);
+    PvFluidGrid_drop(&g);
+    return e;
+}
+fn w_wind_field(a, out): i64 { return wind_from(a, out, 0); }
+fn w_wind_vectors(a, out): i64 { return wind_from(a, out, 1); }
+fn w_wind_polar(a, out): i64 { return wind_from(a, out, 2); }
 fn w_gradient(a, out): i64 {
     var g: PvFluidGrid;
     var p: f64[16];
-    var e = grid_of(&g, load64(a + 40));
+    var e = grid_of(&g, 1000.0);
     if (e != 0) { return e; }
+    var dx: f64 = load64(a + 40);
+    g.dx = dx;                                           # pravash would refuse one that is a NaN
     memset(&p, 0, 128);
     store64(&p + 32, load64(a));                         # west, east, south and north of cell 5
     store64(&p + 48, load64(a + 8));
@@ -457,9 +590,15 @@ fn w_gradient(a, out): i64 {
     PvFluidGrid_drop(&g);
     return e;
 }
+# The rain on 3 by 3 cells: the first argument on the middle one, which is asked for, and other rates on the others.
 fn rain_of(p, a): i64 {
     var k = 0;
-    while (k < 9) { store64(p + 8 * k, load64(a)); k = k + 1; }
+    while (k < 9) {
+        var rate: f64 = f64_from(200 + 10 * k);
+        store64(p + 8 * k, load64(&rate));
+        k = k + 1;
+    }
+    store64(p + 32, load64(a));
     return 0;
 }
 fn w_flood(a, out): i64 {
@@ -492,6 +631,7 @@ fn add_grid() {
     add("badal_wind_vector_field_uniform_surface", &w_uniform, 0);
     add("badal_atmospheric_section_isa", &w_section, 0);
     add("badal_cloud_field_single_layer", &w_layer, 0);
+    add("badal_precipitation_map_uniform", &w_rain_map, 0);
     add("badal_surface_energy_balance", &w_balance, 0);
     add("badal_penman_monteith_et0", &w_penman, 0);
     add("badal_open_water_evaporation", &w_open_water, 0);
@@ -502,6 +642,12 @@ fn add_grid() {
     add("badal_air_thermal_diffusivity", &badal_air_thermal_diffusivity, 1);
     add("badal_atmospheric_htc", &badal_atmospheric_htc, 2);
     add("badal_grid_config", &w_grid_config, 0);
+    add("badal_atmo_flow_config_default", &w_flow_default, 0);
+    add("badal_horizontal_grid_config", &w_horizontal_config, 0);
+    add("badal_atmospheric_grid", &w_grid, 0);
+    add("badal_extract_wind_field", &w_wind_field, 0);
+    add("badal_extract_wind_vectors", &w_wind_vectors, 0);
+    add("badal_extract_wind_speed_direction", &w_wind_polar, 0);
     add("badal_apply_coriolis", &w_coriolis, 0);
     add("badal_apply_pressure_gradient", &w_gradient, 0);
     add("badal_flood_from_rainfall", &w_flood, 0);

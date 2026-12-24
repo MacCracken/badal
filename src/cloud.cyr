@@ -179,20 +179,18 @@ fn _badal_lcl_hot(out, of): i64 {
 }
 
 # Puts the lifting condensation level's row at `out`, for a parcel at `start` K whose dew point is `dew` °C, `spread` K
-# below that, at a pressure (Pa). Returns BADAL_ERR_NONE, or the code for a parcel that has none.
+# below that, at a pressure (Pa). With a spread of 0 or less the parcel is saturated, and its vapour pressure is that of
+# its own temperature. Returns BADAL_ERR_NONE, or the code for a parcel that has none.
 fn _badal_lcl_td(out, start: *BadalTd, dew: *BadalTd, spread: *BadalTd, pressure_pa: f64, err: *BadalError): i64 {
     var e = _badal_check_pressure(pressure_pa, err);
     if (e != BADAL_ERR_NONE) { return e; }
     var at: *BadalTd = _badal_td_at(out, _BADAL_LCL_TEMPERATURE);
     _badal_td_copy(at, start);
-    if (spread.h <= 0.0) {
-        _badal_td_set(out + _BADAL_LCL_DROP, 0.0);
-        _badal_td_set(out + _BADAL_LCL_RISE, 0.0);
-        return BADAL_ERR_NONE;
-    }
-    var text: f64 = _badal_td_round(dew);
     var vapour: BadalTd;
-    _badal_saturation_td(&vapour, dew);
+    _badal_td_copy(&vapour, dew);
+    if (spread.h <= 0.0) { _badal_td_add(&vapour, dew, spread); }
+    var text: f64 = _badal_td_round(&vapour);
+    _badal_saturation_td(&vapour, &vapour);
     if (vapour.h == 0.0) {
         return _badal_fail(err, BADAL_ERR_COMPUTATION, "a parcel with a dew point of {} °C has no vapor to condense",
           load64(&text), 0);
@@ -202,6 +200,11 @@ fn _badal_lcl_td(out, start: *BadalTd, dew: *BadalTd, spread: *BadalTd, pressure
         return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE, "{} Pa is not above the vapor pressure {} Pa",
           load64(&pressure_pa),
           load64(&text));
+    }
+    if (spread.h <= 0.0) {
+        _badal_td_set(out + _BADAL_LCL_DROP, 0.0);
+        _badal_td_set(out + _BADAL_LCL_RISE, 0.0);
+        return BADAL_ERR_NONE;
     }
     var of: f64[12];
     _badal_td_copy(&of + _BADAL_LCL_SPREAD, spread);
@@ -245,10 +248,11 @@ fn _badal_lcl_celsius(out, start: *BadalTd, temp_celsius: f64, dew_point_celsius
 
 # Puts the lifting condensation level at `out`: the parcel rises dry-adiabatically, keeping its potential temperature
 # and its mixing ratio, until its dew point is its temperature. The root itself, not one within a tolerance. A dew point
-# at or above the temperature puts it at the start. Returns BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not
-# finite or at or below absolute zero, or a dew point that is not finite; BADAL_ERR_INVALID_PRESSURE for a pressure that
-# is not finite or not above 0 and the vapour pressure; and BADAL_ERR_COMPUTATION for a dew point at or below the pole
-# of Bolton's formula, -243.5 °C, where the air has no vapour.
+# at or above the temperature is taken as the temperature: the parcel is saturated, and its level is where it starts.
+# Returns BADAL_ERR_INVALID_TEMPERATURE for a temperature that is not finite or at or below absolute zero, or a dew
+# point that is not finite; BADAL_ERR_INVALID_PRESSURE for a pressure that is not finite or not above 0 and the vapour
+# pressure; and BADAL_ERR_COMPUTATION for a dew point at or below the pole of Bolton's formula, -243.5 °C, where the air
+# has no vapour.
 fn badal_lifting_condensation_level_exact(out: *BadalLcl, temp_celsius: f64, dew_point_celsius: f64, pressure_pa: f64,
   err: *BadalError): i64 {
     var row: f64[9];

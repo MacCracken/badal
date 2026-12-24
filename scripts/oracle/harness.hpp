@@ -11,9 +11,11 @@
 //                                                  step is past the sizes the limit holds for is outside, not only one whose result is
 //     truth ... --only <text>                      the functions whose name holds the text
 //     truth gen ... --cases <file>                 and the rows of a file, a function's name and its arguments on each line
+//     truth names                                  prints the name of every function that has a truth
 //
 // The limit is ADR 002's: 1 ulp of the exact result, for every function, where the arguments and the exact results are 0 or of a size from
-// 1e-270 to 1e270. A row outside that is counted as unjudged; its answer must still have the same bits on every target.
+// 1e-270 to 1e270. A row outside that is counted as unjudged; its answer must still have the same bits on every target. A function of which
+// fewer than a third of the rows is judged is refused: its arguments are drawn from where the limit does not hold.
 #pragma once
 #include "real.hpp"
 #include <algorithm>
@@ -30,7 +32,7 @@
 #include <vector>
 
 constexpr int NAME_WORDS = 6, ARG_WORDS = 28, ROW = NAME_WORDS + ARG_WORDS, ANSWER = 6;
-constexpr double LIMIT = 1.0, SMALLEST = 1e-270, LARGEST = 1e270;
+constexpr double LIMIT = 1.0, ALARM = 0.500001, SMALLEST = 1e-270, LARGEST = 1e270;
 
 struct Arg {                     // how an argument is drawn
     char how;                    // u uniform, l log-uniform, i integer, f an f32 drawn uniformly
@@ -54,12 +56,20 @@ struct Answer {                  // what the exact mathematics gives
 
 using Truth = std::function<Answer(const double *)>;
 using Draw = std::function<void(std::mt19937_64 &, double *)>;
-struct Function { std::string name; std::vector<Arg> args; Truth truth; Draw draw; int thin; };
+// Where a function's terms cancel, or a formula changes: its value number `value` is `at` when argument `by` is what the others ask for,
+// and closest to it at some of the f64s that argument `with` can be. -1 is no such argument.
+struct Tie { int value; double at; int by, with; };
+struct Function { std::string name; std::vector<Arg> args; Truth truth; Draw draw; int thin; std::vector<Tie> ties = {}; };
 inline std::vector<Function> &functions() { static std::vector<Function> all; return all; }
 
 // A function by its arguments' ranges and its truth. `thin` divides the rows of a dear one.
-inline void add(const char *name, std::vector<Arg> args, Truth t, int thin = 1) { functions().push_back({name, args, t, nullptr, thin}); }
-inline void add_drawn(const char *name, Draw draw, Truth t, int thin = 1) { functions().push_back({name, {}, t, draw, thin}); }
+inline void add(const char *name, std::vector<Arg> args, Truth t, int thin = 1) { functions().push_back({name, args, t, nullptr, thin, {}}); }
+inline void add_drawn(const char *name, Draw draw, Truth t, int thin = 1) { functions().push_back({name, {}, t, draw, thin, {}}); }
+// One row in eight of a function that is there already is drawn near one of its ties.
+inline void tie(const char *name, int value, double at, int by, int with = -1) {
+    for (Function &f : functions()) if (f.name == name) { f.ties.push_back({value, at, by, with}); return; }
+    throw std::runtime_error(std::string("a tie for ") + name + ", which has no truth");
+}
 // One f64 result.
 inline Answer one(const R &x) { return Answer().f(x); }
 
@@ -88,6 +98,86 @@ inline double wide(const Arg &a, std::mt19937_64 &rng, double most) {
     if (a.how == 'i' || rng() % 2) return x;
     double unit = std::generate_canonical<double, 53>(rng);
     return (a.lo < 0 && rng() % 2 ? -1 : 1) * std::pow(10.0, most * (2 * unit - 1));
+}
+
+// What argument t.by has to be for the value to be t.at, to some 80 bits or more: secants through the truth at two f64s, both on the side
+// that the row is on, since a value may stay at its limit past it. NaN when that leads nowhere.
+inline R balance(const Function &f, const double *row, const Tie &t) {
+    double in[ARG_WORDS];
+    std::memcpy(in, row, sizeof in);
+    auto off = [&](double x) {
+        in[t.by] = x;
+        Answer a = f.truth(in);
+        return a.code || (int)a.values.size() <= t.value ? nan_() : a.values[t.value].x - R(t.at);
+    };
+    double from = in[t.by], a = from, b = from + (from == 0 ? 0x1p-20 : from * 0x1p-10);
+    R root = nan_();
+    for (int i = 0; i < 40; i++) {
+        R fa = off(a), fb = off(b), slope = (fb - fa) / (R(b) - R(a)), last = root;
+        root = R(a) - fa / slope;
+        if (!root.finite() || std::fabs(root.d()) > LARGEST) return nan_();
+        if (abs(root - last) <= abs(root) * R(0x1p-100)) return root;
+        double r = root.d(), gap = (a - r) * 0x1p-12, least = std::fabs(r) * 0x1p-50 + 1e-300;
+        if (std::fabs(gap) < least) gap = std::copysign(least, gap);
+        a = r + gap, b = r + 4 * gap;
+    }
+    return abs(root - R(a)) < abs(root) * R(0x1p-40) ? root : nan_();
+}
+
+// Moves a row to one of the function's ties: to the f64 nearest, to one some steps or some small part of it off, or to the pair of f64s
+// that comes closest: a convergent of the arguments' ratio where the tie has one ratio, else the best of 4,096 neighbours.
+inline void draw_tie(const Function &f, std::mt19937_64 &rng, double *in) {
+    const Tie &t = f.ties[rng() % f.ties.size()];
+    R root = balance(f, in, t);
+    if (root.nan()) return;
+    auto step = [](double x) { return std::nextafter(std::fabs(x), INFINITY) - std::fabs(x); };
+    if (t.with < 0 || in[t.with] == 0 || root == R(0) || rng() % 3 == 0) {
+        double x = root.d();
+        int how = rng() % 3, steps = 1 + rng() % 4;
+        if (how == 1) for (double to = rng() % 2 ? INFINITY : -INFINITY; steps--;) x = std::nextafter(x, to);
+        if (how == 2) x += std::ldexp(rng() % 2 ? x : -x, -(int)(1 + rng() % 52));
+        in[t.by] = x;
+        return;
+    }
+    double x = in[t.with], far[ARG_WORDS];
+    std::memcpy(far, in, sizeof far);
+    far[t.with] = 2 * x;
+    R twice = balance(f, far, t);
+    if (abs(twice - root * R(2)) < abs(root) * R(0x1p-70)) {
+        R left = abs(root / R(x)), limit(0x1p53), p0(1), q0(0), p1, q1(1);
+        mpfr_floor(p1.v, left.v);
+        for (int n = rng() % 2 ? 100 : 1 + rng() % 30; n--;) {        // the last that two f64s hold, or one before
+            R whole, part;
+            mpfr_floor(whole.v, left.v);
+            part = left - whole;
+            if (part < R(0x1p-300)) break;
+            left = R(1) / part;
+            mpfr_floor(whole.v, left.v);
+            R p2 = whole * p1 + p0, q2 = whole * q1 + q0;
+            if (p2 > limit || q2 > limit) break;
+            p0 = p1, q0 = q1, p1 = p2, q1 = q2;
+        }
+        double p = p1.d(), q = q1.d();
+        if (p == 0) return;
+        int size = std::ilogb(x) - std::ilogb(q);
+        in[t.with] = std::copysign(std::ldexp(q, size), x);
+        in[t.by] = std::copysign(std::ldexp(p, size), root.d());
+        return;
+    }
+    constexpr int NEIGHBOURS = 4096;
+    double unit = step(x), to = step(root.d());
+    far[t.with] = x + NEIGHBOURS * unit;
+    R slope = (balance(f, far, t) - root) / R(NEIGHBOURS);
+    if (!slope.finite()) return;
+    auto rest = [&](const R &y) { R parts = y / R(to), whole; mpfr_rint(whole.v, parts.v, MPFR_RNDN); return (parts - whole).d(); };
+    double start = rest(root), each = rest(slope), least = 1;
+    int best = 0;
+    for (int k = 0; k < NEIGHBOURS; k++) {
+        double e = std::fabs(std::remainder(start + k * each, 1));
+        if (e < least) least = e, best = k;
+    }
+    in[t.with] = x + best * unit;
+    in[t.by] = (root + slope * R(best)).d();
 }
 
 // The error of `got` in ulps of the exact x: infinite where one of them is not a number and the other is, or where an f64 holds x
@@ -130,7 +220,13 @@ inline void judge(const Function &f, const uint64_t *row, const uint64_t *got, T
     for (double x : in) if (outside(x)) { t.unjudged++; return; }
     BEYOND = false;
     mpfr_clear_flags();
-    Answer want = f.truth(in);
+    Answer want;
+    try { want = f.truth(in); }
+    catch (const std::exception &e) {                                 // a truth that finds none is no verdict
+        t.wrong++, t.worst = INFINITY, t.at = describe(f, row) + " " + e.what();
+        if (every) fprintf(every, "inf\t%s\t0\t%s\n", describe(f, row).c_str(), e.what());
+        return;
+    }
     // A step too large even for MPFR leaves no truth to judge by. One too small is 0, as it is for an f64, and is judged.
     if (mpfr_overflow_p()) { t.unjudged++; return; }
     if (steps_too && BEYOND) { t.unjudged++; return; }
@@ -139,8 +235,8 @@ inline void judge(const Function &f, const uint64_t *row, const uint64_t *got, T
     for (const Value &v : want.values) if (v.kind == F64 && v.x.finite() && !mpfr_zero_p(v.x.v) && (abs(v.x) < R(SMALLEST) || abs(v.x) > R(LARGEST))) { t.unjudged++; return; }
     int index = 0;                                                    // the value it is about, from 1; 0 is the code
     auto note = [&](double e, const std::string &why) {
-        if (e > LIMIT) t.wrong++;
-        if (e > LIMIT && every) fprintf(every, "%.6g\t%s\t%d\t%s\n", e, describe(f, row).c_str(), index, why.c_str());
+        if (e > ALARM) t.wrong++;
+        if (e > ALARM && every) fprintf(every, "%.6g\t%s\t%d\t%s\n", e, describe(f, row).c_str(), index, why.c_str());
         if (e > t.worst || t.at.empty()) { t.worst = std::max(e, t.worst); t.at = describe(f, row) + " " + why; }
     };
     if ((long)got[0] != want.code) { note(INFINITY, "code " + std::to_string((long)got[0]) + ", want " + std::to_string(want.code)); return; }
@@ -238,13 +334,17 @@ inline int harness(int argc, char **argv) {
         else if (std::string(argv[i]) == "--wrong" && i + 1 < argc) every = fopen(argv[++i], "w");
         else a.push_back(argv[i]);
     }
+    if (a.size() == 1 && a[0] == "names") {
+        for (const Function &f : functions()) puts(f.name.c_str());
+        return 0;
+    }
     if (a.size() == 4 && a[0] == "gen") {
         FILE *f = fopen(a[3].c_str(), "wb");
         if (!f) return 2;
         long rows = atol(a[2].c_str()), total = 0;
         uint64_t k = 0;
         for (const Function &fn : functions()) {
-            std::mt19937_64 rng(strtoull(a[1].c_str(), nullptr, 10) * 1000003 + ++k);
+            std::mt19937_64 rng(strtoull(a[1].c_str(), nullptr, 10) * 1000003 + ++k), again(rng() ^ k);
             if (fn.name.find(only) == std::string::npos) continue;
             bool single = false;                                       // a function of f32s
             for (const Arg &arg : fn.args) single |= arg.how == 'f';
@@ -254,11 +354,17 @@ inline int harness(int argc, char **argv) {
                 std::memcpy(row, fn.name.c_str(), std::min<size_t>(fn.name.size(), 47));
                 if (fn.draw) fn.draw(rng, in);
                 else for (size_t i = 0; i < fn.args.size(); i++) in[i] = any_size ? wide(fn.args[i], rng, single ? 30 : reach) : draw(fn.args[i], rng);
+                if (!fn.ties.empty() && again() % 8 == 0) draw_tie(fn, again, in);
+                if (!fn.args.empty() && again() % 128 == 0) {         // a NaN in one place, whichever it is
+                    size_t i = again() % fn.args.size();
+                    if (fn.args[i].how != 'i') in[i] = NAN;
+                }
                 std::memcpy(row + NAME_WORDS, in, sizeof in);
                 fwrite(row, 8, ROW, f);
             }
         }
         std::ifstream more(cases);
+        if (!cases.empty() && !more) { fprintf(stderr, "truth: cannot read %s\n", cases.c_str()); return 2; }
         for (std::string line, name; std::getline(more, line);) {
             std::istringstream words(line);
             if (!(words >> name) || name[0] == '#' || name.find(only) == std::string::npos) continue;
@@ -326,6 +432,7 @@ inline int harness(int argc, char **argv) {
         for (const Function &f : functions()) {
             if (!all.count(f.name)) continue;
             Tally &t = all[f.name];
+            if (t.rows >= 50 && 3 * (t.rows - t.unjudged) < t.rows) t.wrong++, t.at = "too few rows inside the domain to judge it by";
             wrong += t.wrong, judged += t.rows - t.unjudged, unjudged += t.unjudged;
             printf("%-44s %8ld %8ld %10.4f %10.6f %s %s\n", f.name.c_str(), t.rows, t.unjudged, t.inexact ? t.sum / t.inexact : 0, t.worst,
                    t.wrong ? "WRONG" : " ", t.wrong ? (std::to_string(t.wrong) + " rows, the worst " + t.at).c_str() : "");
@@ -335,6 +442,6 @@ inline int harness(int argc, char **argv) {
                mpfr_get_version(), (int)bits_used);
         return wrong ? 1 : 0;
     }
-    fprintf(stderr, "usage: truth gen <seed> <rows> <file> | truth check <arguments> <answers> [--wrong <file>] | truth golden <arguments> <file>  [--only <text>] [--cases <file>]\n");
+    fprintf(stderr, "usage: truth names | truth gen <seed> <rows> <file> | truth check <arguments> <answers> [--wrong <file>] | truth golden <arguments> <file>  [--only <text>] [--cases <file>]\n");
     return 2;
 }

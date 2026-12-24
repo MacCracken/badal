@@ -15,3 +15,5 @@ coverage/
 /scripts/oracle/crate/target/
 # what a bundle check leaves when it is interrupted
 /dist/.dlverify-*/
+/dist/.check-*
+/.distchk*.cyr

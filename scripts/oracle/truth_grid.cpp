@@ -119,7 +119,8 @@ static void soorat() {
 
 // ── heat ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 static R saturation(double kelvin) { return es(R(kelvin) - K().kelvin); }
-static R wind_of(double u) { return u > 0 ? R(u) : R(0); }
+static R rain_of(double u) { return u > 0 ? R(u) : R(0); }              // a NaN rate is none
+static R wind_or_calm(double u) { return u < 0 ? R(0) : R(u); }        // a NaN is no calm
 
 // The code that the state of a row's first arguments is refused with, or 0.
 static long refused(double t, double p, double rh) {
@@ -130,37 +131,47 @@ static void thermal() {
     Arg kelvin{'u', 230, 330, {298.15, 273.15, 288.15}};
     Arg pressure{'u', 30000, 108000, {101325, 81800, 0}};
     Arg humidity{'u', 0, 100, {50, 100, 0}};
-    Arg wind{'u', 0, 25, {0, 2, 5, -1}};
-    add("badal_surface_energy_balance", {{'u', -200, 900, {500, 0}}, {'u', -0.1, 1.1, {0.1, 0, 1}}, {'u', -1.5, 6, {0.5, 1, -1, 0, -0.5, NaN}}}, [](const double *a) {
-        R g = clamp(R(a[1]), R(0), R(1)), b = a[2] > -1 ? R(a[2]) : R(0), le = R(a[0]) * (R(1) - g) / (R(1) + b);
-        return Answer().f(R(a[0]) * g).f(b * le).f(le).f(R(0));
+    Arg wind{'u', 0, 25, {0, 2, 5, -1, NaN}};
+    add("badal_surface_energy_balance", {{'u', -200, 900, {500, 0, INF, -INF}}, {'u', -0.1, 1.1, {0.1, 0, 1}}, {'u', -1.5, 6, {0.5, 1, -1, 0, -0.5, NaN, INFINITY}}}, [](const double *a) {
+        R g = clamp(R(a[1]), R(0), R(1)), rest = R(a[0]) * (R(1) - g), b = a[2] > -1 ? R(a[2]) : R(0);
+        bool dry = std::isinf(a[2]) && a[2] > 0;                      // H/LE is infinite where LE is 0, and H is all of the rest
+        R le = dry ? R(0) * rest : rest / (R(1) + b), h = dry ? rest : b * le;
+        R ground = R(a[0]) * g;
+        return Answer().f(ground).f(h).f(le).f((ground + h + le).nan() ? nan_() : R(0));      // ∞ - ∞ leaves a NaN, too
     });
     add("badal_penman_monteith_et0", {kelvin, pressure, humidity, {'u', -5, 35, {15, 0}}, {'u', -3, 5, {0}}, wind}, [](const double *a) {
         if (long code = refused(a[0], a[1], a[2])) return Answer::fail(code);
-        R t = R(a[0]) - K().kelvin, e = es(t) / R(1000), lack = e * (R(100) - R(a[2])) / R(100), u = wind_of(a[5]);
+        if (std::isnan(a[3]) || std::isnan(a[4]) || std::isnan(a[5])) return one(nan_());
+        R t = R(a[0]) - K().kelvin, e = es(t) / R(1000), u = wind_or_calm(a[5]);
         if (mpfr_zero_p(e.v)) return one(R(0));                                                  // no vapour, whatever the pressure
         R slope = e * R("17.67") * R("243.5") / ((t + R("243.5")) * (t + R("243.5"))), gamma = R("0.665e-3") * R(a[1]) / R(1000);
-        R top = R("0.408") * slope * (R(a[3]) - R(a[4])) + gamma * R(900) / (t + R(273)) * u * lack;
-        return one(max(top / (slope + gamma * (R(1) + R("0.34") * u)), R(0)));
+        // 0.408 Δ (Rn - G) + γ 900/(T + 273) u (es - ea), whose terms may cancel to nothing: without es, and times 1e7 x² z for
+        // x = 100 (t + b) and z = 100 (t + 273), they are products of f64s and whole numbers, which enough bits hold exactly.
+        Precision exact(std::max<mpfr_prec_t>(BITS, 3000));
+        R x = R(100) * R(a[0]) - R(2965), z = R(100) * R(a[0]) - R(15);
+        R top = R(408L * 4302645 * 100000) * (R(a[3]) - R(a[4])) * z + R(5985) * R(a[1]) * u * (R(100) - R(a[2])) * x * x;
+        return one(max(e * top / (R(10000000) * x * x * z) / (slope + gamma * (R(1) + R("0.34") * u)), R(0)));
     });
     add("badal_open_water_evaporation", {kelvin, pressure, humidity, wind}, [](const double *a) {
         if (long code = refused(a[0], a[1], a[2])) return Answer::fail(code);
         R e = saturation(a[0]) / R(1000);
-        return one(R("2.6") * (R(1) + R("0.54") * wind_of(a[3])) * e * (R(100) - R(a[2])) / R(100));
+        return one(R("2.6") * (R(1) + R("0.54") * wind_or_calm(a[3])) * e * (R(100) - R(a[2])) / R(100));
     });
     add("badal_sensible_heat_flux", {kelvin, kelvin, wind, {'u', 0.3, 1.5, {1.225, 0}}}, [](const double *a) {
-        return one(R(a[3]) * R(1005) * R("0.003") * wind_of(a[2]) * (R(a[0]) - R(a[1])));
+        return one(R(a[3]) * R(1005) * R("0.003") * wind_or_calm(a[2]) * (R(a[0]) - R(a[1])));
     });
     add("badal_latent_heat_flux", {kelvin, pressure, humidity, kelvin, wind, {'u', -0.1, 1.1, {1, 0, 0.5}}}, [](const double *a) {
         if (long code = refused(a[0], a[1], a[2])) return Answer::fail(code);
+        if (std::isnan(a[3]) || std::isnan(a[4]) || std::isnan(a[5])) return one(nan_());
         if (a[1] <= 0) return one(R(0));
-        R lack = max(saturation(a[3]) - saturation(a[0]) * R(a[2]) / R(100), R(0)), rho = R(a[1]) / (K().r * R(a[0]));
-        return one(rho * R(2450000) * R("0.003") * wind_of(a[4]) * R("0.622") * lack / R(a[1]) * clamp(R(a[5]), R(0), R(1)));
+        // the quotient first: it is exactly 1 at 100 %, so that air and surface at one temperature lack exactly nothing
+        R lack = max(saturation(a[3]) - saturation(a[0]) * (R(a[2]) / R(100)), R(0)), rho = R(a[1]) / (K().r * R(a[0]));
+        return one(rho * R(2450000) * R("0.003") * wind_or_calm(a[4]) * R("0.622") * lack / R(a[1]) * clamp(R(a[5]), R(0), R(1)));
     });
     add("badal_ground_heat_flux", {kelvin, kelvin, {'u', 0.01, 5, {0.5, 0, -1, NaN, 1e-31}}, {'l', 0.02, 2200, {1.7, 0, -1}}}, [](const double *a) {
         if (!std::isfinite(a[0]) || !std::isfinite(a[1])) return Answer::fail(1);
         if (!(a[2] > 0) || !std::isfinite(a[2])) return Answer::fail(6);
-        if (a[3] < 0 || a[2] < 1e-30) return Answer::fail(5);         // ushma's
+        if (!(a[3] >= 0) || a[2] < 1e-30) return Answer::fail(5);         // ushma's
         return one(R(a[3]) * (R(a[0]) - R(a[1])) / R(a[2]));
     });
     add("badal_radiative_cooling", {{'u', 180, 340, {300, 0, -1}}, {'u', 180, 340, {250, 300, 0, NaN}}, {'u', -0.05, 1.05, {0.95, 1, 0}}}, [](const double *a) {
@@ -186,23 +197,26 @@ static void coupling() {
         return one(K().g / theta);
     });
     add("badal_apply_coriolis", {{'u', -1.5707, 1.5707, {0, 0.7853981633974483}}, {'l', 0.1, 1e5, {3600, 0, -60}}, wind, wind}, [](const double *a) {
+        if (!std::isfinite(a[0]) || !std::isfinite(a[1])) return Answer::fail(6);
+        Precision turns(std::max<mpfr_prec_t>(BITS, 3000));           // up to 1,024 of them are whole turns
         R w = R(2) * K().omega * sin(R(a[0])) * R(a[1]), u(a[2]), v(a[3]);
-        if (!(abs(w) < R(1099511627776.0))) return Answer::fail(6);                              // 2^40 rad
         return Answer().f(u * cos(w) + v * sin(w)).f(v * cos(w) - u * sin(w));
     });
     add("badal_apply_pressure_gradient", {pascal, pascal, pascal, pascal, {'u', 0.3, 1.5, {1.225, 0, -1, NaN}}, {'l', 1, 1e4, {1000}}, {'u', 0, 600, {1, 0}}, wind, wind}, [](const double *a) {
         if (!(a[4] > 0)) return Answer::fail(6);
-        R k = R(a[6]) / (R(2) * R(a[4]) * R(a[5]));
-        return Answer().f(R(a[7]) - (R(a[1]) - R(a[0])) * k).f(R(a[8]) - (R(a[3]) - R(a[2])) * k);
+        Precision exact(std::max<mpfr_prec_t>(BITS, 3000));           // one quotient of a sum without error, which may be 0
+        R two = R(2) * R(a[4]) * R(a[5]), dt(a[6]);
+        (void)(dt / two);                                             // a step: where it is past the limit's sizes, so is the row
+        return Answer().f((two * R(a[7]) - (R(a[1]) - R(a[0])) * dt) / two).f((two * R(a[8]) - (R(a[3]) - R(a[2])) * dt) / two);
     });
     Arg rate{'u', -5, 120, {0, 10, 5, NaN}}, hours{'u', 0, 48, {1, 2, 0, -1, NaN}};
     add("badal_flood_from_rainfall", {rate, hours}, [](const double *a) {
         if (!(a[1] >= 0)) return Answer::fail(6);
-        return one(wind_of(a[0]) * R(a[1]) / R(1000));
+        return one(rain_of(a[0]) * R(a[1]) / R(1000));
     });
     add("badal_add_rainfall", {rate, hours, {'u', -1, 3, {0, 0.5}}, {'u', -1, 3, {0, 0.5}}}, [](const double *a) {
         if (!(a[1] >= 0)) return Answer::fail(6);
-        return one(max(R(a[2]), R(a[3])) + wind_of(a[0]) * R(a[1]) / R(1000));
+        return one(max(R(a[2]), R(a[3])) + rain_of(a[0]) * R(a[1]) / R(1000));
     });
 }
 

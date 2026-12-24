@@ -19,7 +19,12 @@ var _badal_log_level = -1;
 # Call it before starting threads: it sets a level the whole process shares.
 fn badal_log_init(): i64 {
     if (_badal_log_level >= 0) { return _badal_log_level; }
-    var text = getenv("BADAL_LOG");
+    return _badal_log_set(getenv("BADAL_LOG"));
+}
+
+# Sets the level that `text`, BADAL_LOG's value or 0, asks for, and warns of a list that is not understood. Returns the
+# level.
+fn _badal_log_set(text): i64 {
     var level = -1;
     if (text != 0) { level = _badal_log_list(text, strlen(text)); }
     var refused = text != 0 && level < 0;
@@ -110,13 +115,16 @@ fn _badal_log_name(level): cstring {
 }
 
 # Writes a warning, once badal_log_init has let one through: `text` with its placeholders replaced by a and b
-# (_badal_buf_format). Text that memory refuses is left out.
+# (_badal_buf_format), or `text` as it is, which needs no memory, when that is refused.
 fn _badal_warn(text: cstring, a, b): i64 {
     if (_badal_log_level < SK_WARN || sakshi_get_level() < SK_WARN) { return 0; }
     var said: BadalBuf;
     badal_buf_init(&said, 0);
-    if (_badal_buf_format(&said, text, a, b) != BADAL_ERR_NONE) { said.len = 0; }
-    sakshi_warn(said.ptr, said.len);
+    if (_badal_buf_format(&said, text, a, b) == BADAL_ERR_NONE) {
+        sakshi_warn(said.ptr, said.len);
+    } else {
+        sakshi_warn(text, strlen(text));
+    }
     return badal_buf_drop(&said);
 }
 #endif

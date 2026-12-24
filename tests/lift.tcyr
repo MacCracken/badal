@@ -189,6 +189,135 @@ fn refusals() {
     assert_neq(badal_sounding_cape_cin(&few, &warm, 4, 290.0, &c, err), 0, "a pressure that does not fall");
 }
 
+# The f64 of these bits, and the bits of an f64.
+fn number(b): f64 {
+    var x: f64 = load64(&b);
+    return x;
+}
+fn bits(x: f64): i64 { return load64(&x); }
+
+# The code of a sounding of two levels.
+fn two(p0: f64, p1: f64, t0: f64, t1: f64, dew: f64, c: *BadalCapeCin): i64 {
+    var ps: f64[2];
+    var ts: f64[2];
+    ps[0] = p0;
+    ps[1] = p1;
+    ts[0] = t0;
+    ts[1] = t1;
+    return badal_sounding_cape_cin(&ps, &ts, 2, dew, c, 0);
+}
+
+# Air that no atmosphere has: every way ends, and with the code that its comment gives.
+fn far_air() {
+    test_group("air of no atmosphere");
+    var c: BadalCapeCin;
+    var least: f64 = number(1);
+    var hot: f64 = f64_pow(10.0, 8.0);
+    assert_eq(two(100000.0, 50000.0, least, least, 290.0, &c), BADAL_ERR_COMPUTATION,
+      "saturated air of 5e-324 K has no vapour");
+    var most: f64 = f64_pow(10.0, 100.0);
+    most = most * 1.2;
+    assert_eq(two(1000000000000.0, 900000000000.0, most, most, most, &c), BADAL_ERR_COMPUTATION,
+      "1e100 K is past the series");
+    assert_eq(badal_moist_adiabat_temperature(most, 1000000000000.0, 900000000000.0, &out, 0), BADAL_ERR_COMPUTATION,
+      "... for the pseudo-adiabat as well");
+    var cold: f64 = f64_pow(10.0, -230.0);
+    var deep: f64 = f64_pow(10.0, 250.0);
+    var high: f64 = f64_pow(10.0, -250.0);
+    assert_eq(two(deep, high, cold, cold, 200.0, &c), BADAL_ERR_COMPUTATION, "nor has any under the pole");
+    assert_eq(badal_moist_adiabat_temperature(cold, deep, high, &out, 0), BADAL_ERR_COMPUTATION,
+      "a way down to 1e-290 K is past the series");
+    assert_eq(two(30000000000.0, 28000000000.0, hot, hot, hot + 1.0, &c), BADAL_ERR_INVALID_PRESSURE,
+      "1e8 K comes to its own vapour pressure");
+    assert_eq(badal_moist_adiabat_temperature(hot, 30000000000.0, 28000000000.0, &out, 0), BADAL_ERR_INVALID_PRESSURE,
+      "... for the pseudo-adiabat as well");
+    assert_eq(badal_parcel_temperature(50.0, 50.0, 5000.0, 5000.0, &out, 0), BADAL_ERR_INVALID_PRESSURE,
+      "saturated air of 50 °C at 50 hPa is past it to begin with");
+}
+
+# A level some f64s thick, with an inversion of 100,000 K at its foot, at whose top the parcel is the warmer by 2e-14 K:
+# its line, drawn back to the foot of the parcel's piece, is far larger than that, and must not take its digits. The
+# value is that of the parcel's equation solved by a Taylor series in 700 bits. So is that of the second, in which the
+# air cools from 1e22 K, and the parcel is the warmer by 1e-14 K.
+var thin_p: f64[3] = { 102493.8946883396, 32130.6893077883, 32130.689307788285 };
+var thin_t: f64[3] = { 302.99642208190551, 100247.36627346846, 247.3662734684558 };
+var steep_p: f64[3] = { 100855.15767102974, 40483.5771862723, 34492.829601363366 };
+var steep_t: f64[3] = { 292.1265490178893, 10000000000000000000000.0, 233.21966568597273 };
+fn thin_level() {
+    test_group("a level some f64s thick");
+    var c: BadalCapeCin;
+    assert_eq(badal_sounding_cape_cin(&thin_p, &thin_t, 3, 294.47133551819348, &c, 0), BADAL_ERR_NONE, "it is one");
+    assert_eq(bits(c.cape), bits(number(0x3681B76243A17BE8)), "... and its energy of 3.9e-46 J/kg is right");
+    assert(c.has_lfc == 1 && c.has_el == 0, "... from inside it to its top");
+    badal_sounding_cape_cin(&steep_p, &steep_t, 3, 285.856792993758, &c, 0);
+    assert_eq(bits(c.cape), bits(number(0x3613DD72D77EC93D)), "3.4e-48 J/kg under a level that begins at 1e22 K");
+}
+
+# One NaN, whatever sign the processor gives inf - inf.
+fn indices() {
+    test_group("the lifted index");
+    same(badal_lifted_index(-10.0, -7.5), -2.5, "the surroundings less the parcel");
+    assert_eq(bits(badal_lifted_index(F64_POS_INF, F64_POS_INF)), bits(F64_NAN), "two infinities");
+    assert_eq(bits(badal_lifted_index(number(0xFFF8000000000001), 0.0)), bits(F64_NAN), "a NaN");
+    badal_lifted_index_from_surface(10.0, 5.0, 50000.0, 10.0, &out, 0);
+    same(out, 0.0, "a parcel that has not left, in air as warm");
+}
+
+# r = the triple-double of three words' bits.
+fn words(r: *BadalTd, h, m, l): i64 { return _badal_td_put(r, number(h), number(m), number(l)); }
+
+# Asserts that r is within 2^-140 of the triple-double of these bits.
+fn holds(r: *BadalTd, h, m, l, what: cstring): i64 {
+    var off: BadalTd;
+    words(&off, h, m, l);
+    _badal_td_sub(&off, r, &off);
+    var most: f64 = f64_abs(r.h) * 0.000000000000000000000000000000000000000000717464813734306341;
+    return assert(f64_abs(off.h) <= most, what);
+}
+
+# The layer under them, where no answer of the library shows it.
+fn arithmetic() {
+    test_group("the triple-doubles");
+    var p: BadalTd;
+    var q: BadalTd;
+    var s: BadalTd;
+    # 1 + 2^-53 + 2^-106 and 2^-108 less, spelled from either side of the middle
+    words(&p, 0x3FF0000000000000, 0x3CA0000000000000, 0x3950000000000000);
+    words(&q, 0x3FF0000000000001, 0xBC9FFFFFFFFFFFFF, 0xB930000000000000);
+    assert_eq(_badal_td_lt(&p, &q), 0, "the greater is not the less");
+    assert_eq(_badal_td_lt(&q, &p), 1, "... and the less is");
+    assert_eq(_badal_td_lt(&p, &p), 0, "nor is it less than itself");
+    _badal_td_set(&p, F64_NEG_INFINITY);
+    assert_eq(_badal_td_lt(&p, &q) == 1 && _badal_td_lt(&q, &p) == 0 && _badal_td_lt(&p, &p) == 0, 1, "an infinity");
+    _badal_td_set(&p, F64_NAN);
+    assert_eq(_badal_td_lt(&p, &q) + _badal_td_lt(&q, &p), 0, "a NaN");
+    _badal_td_set(&p, 0.79);
+    _badal_td_sincos_quadrant(&s, &q, 0, &p);
+    assert(s.h != s.h && q.h != q.h, "past the table of sines there is a NaN");
+    _badal_td_mul_d(&p, &_BADAL_TD_PI_2, 0.5);
+    _badal_td_sincos_quadrant(&s, &q, 0, &p);
+    near(s.h, 0.7071067811865476, 0.000000000000001, "... and π/4 is not");
+    _badal_td_set(&p, 9007199254740992.0 * 1.3);
+    _badal_td_sincos(&s, &q, &p);
+    assert(s.h != s.h, "nor has an angle past 2^53 a sine here");
+    # against MPFR at 600 bits: just above 2^-26, and past the kernel's 700
+    words(&p, 0x3E5000003046285F, 0xBAB9F3C55B8CC3D4, 0xB767E9CB89D2A93F);
+    _badal_td_expm1(&s, &p);
+    holds(&s, 0x3E5000003246286B, 0x3AEADBF265E47590, 0xB780C831CBFABC2D, "e^x - 1 for a small x");
+    words(&p, 0x3E5000006292C2FC, 0x3AF952999530EA69, 0x3796BE7201F5235E);
+    _badal_td_ln1p(&s, &p);
+    holds(&s, 0x3E5000006092C2E4, 0x3AD5EEB6C08FE126, 0xB77A4DC79F916738, "ln(1 + x) for a small x");
+    _badal_td_set(&p, 701.0);
+    _badal_td_exp(&s, &p);
+    holds(&s, 0x7F2419F4F87E2B37, 0xFBCC4223DAD3DFF4, 0xF857F1C8976B49DD, "e^701");
+    _badal_td_set(&p, 1401.0);
+    _badal_td_exp(&s, &p);
+    same(s.h, F64_POS_INF, "e^1401");
+    _badal_td_set(&p, -1399.0);
+    _badal_td_exp(&s, &p);
+    same(s.h, 0.0, "e^-1399");
+}
+
 # A sounding's result as JSON: a level that is not there is null.
 fn json() {
     test_group("the result as JSON");
@@ -213,6 +342,10 @@ fn main(): i64 {
     parcels();
     convection();
     refusals();
+    far_air();
+    thin_level();
+    indices();
+    arithmetic();
     json();
     return finish(live);
 }

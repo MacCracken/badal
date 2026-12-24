@@ -101,8 +101,15 @@ fn altitudes() {
     near(badal_standard_density(hot), badal_air_density(BADAL_SEA_LEVEL_PRESSURE, 310.0), 0.000000001,
       "... where the standard air is as thin");
     less(badal_density_altitude(BADAL_SEA_LEVEL_PRESSURE, 260.0), 0.0, "a cold day is lower");
-    same(badal_density_altitude(0.0, 288.15), 0.0, "no pressure");
-    same(badal_density_altitude(101325.0, 0.0), 0.0, "no temperature");
+    # The crate has 0 m, sea level, for both of these. Each has a limit, which is the exact answer.
+    same(badal_density_altitude(0.0, 288.15), F64_POS_INF, "no pressure is at an infinite height");
+    same(badal_density_altitude(101325.0, 0.0), F64_NEG_INFINITY, "no temperature is at an infinite depth");
+    is_nan(badal_density_altitude(0.0, 0.0), "without both there is no density");
+    is_nan(badal_density_altitude(101325.0, -10.0), "a temperature below 0 K has no altitude");
+    is_nan(badal_density_altitude(-5.0, 288.15), "nor has a negative pressure one");
+    same(badal_pressure_altitude(0.0), F64_POS_INF, "no pressure has an infinite pressure altitude");
+    same(badal_pressure_altitude(badal_standard_pressure(F64_POS_INF)), F64_POS_INF, "... also there and back");
+    is_nan(badal_pressure_altitude(-5.0), "a negative pressure has none");
     is_nan(badal_density_altitude(F64_NAN, 288.15), "a NaN");
 }
 
@@ -121,6 +128,8 @@ fn geopotential() {
     }
     is_nan(badal_geopotential_altitude(-BADAL_EARTH_RADIUS), "the centre of the Earth has none");
     is_nan(badal_geometric_altitude(BADAL_EARTH_RADIUS), "nor has the potential of infinity");
+    same(badal_geopotential_altitude(F64_POS_INF), BADAL_EARTH_RADIUS, "which an infinite height comes to");
+    same(badal_geometric_altitude(F64_NEG_INFINITY), -BADAL_EARTH_RADIUS, "... and the other way");
 }
 
 # rust src/atmosphere.rs: virtual_temp_dry_air, virtual_temp_moist_air, potential_temp_at_1000hpa
@@ -132,6 +141,8 @@ fn temperatures() {
     near(badal_potential_temperature(288.15, 100000.0), 288.15, 0.1, "at 1000 hPa θ is T");
     less(300.0, badal_potential_temperature(250.0, 50000.0), "at 500 hPa it is far higher");
     less(badal_potential_temperature(250.0, 80000.0), badal_potential_temperature(250.0, 50000.0), "... the higher up");
+    same(badal_potential_temperature(250.0, 0.0), F64_POS_INF, "... without end where there is no pressure");
+    same(badal_potential_temperature(250.0, -5.0), 0.0, "0 for a negative pressure");
 }
 
 # Asserts that a state is refused with a code.
@@ -166,6 +177,10 @@ fn states() {
     assert_eq(badal_atmospheric_state_eq(&s, &sea), 1, "... is sea level's");
     assert_eq(badal_atmospheric_state_new(&s, 0.01, 0.0, 0.0, -500.0, 0), BADAL_ERR_NONE, "the least of each");
     assert_eq(badal_atmospheric_state_new(&s, 288.15, 101325.0, 100.0, 0.0, 0), BADAL_ERR_NONE, "full of vapour");
+    assert_eq(badal_atmospheric_state_new(&s, 288.15, -0.0, -0.0, 0.0, 0), BADAL_ERR_NONE, "a -0 is 0");
+    var least: f64 = 0x8000000000000004;                 # -2e-323
+    refused(288.15, least, 50.0, 0.0, BADAL_ERR_INVALID_PRESSURE, "the least pressure below 0");
+    refused(288.15, 101325.0, least, 0.0, BADAL_ERR_INVALID_HUMIDITY, "the least humidity below 0");
     refused(0.0, 101325.0, 50.0, 0.0, BADAL_ERR_INVALID_TEMPERATURE, "0 K");
     refused(-10.0, 101325.0, 50.0, 0.0, BADAL_ERR_INVALID_TEMPERATURE, "below 0 K");
     refused(288.15, -1.0, 50.0, 0.0, BADAL_ERR_INVALID_PRESSURE, "a negative pressure");

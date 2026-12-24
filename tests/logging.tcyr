@@ -43,6 +43,11 @@ fn lists() {
     asks("error,info", 3);
     asks("badal::soorat=debug", -1);
     asks("hisab=debug", -1);
+    asks("badal:warn", -1);
+    asks("badalxwarn", -1);
+    asks("+3", -1);
+    asks("debug,", 4);
+    asks(",debug,,", 4);
 }
 
 # The warnings wait for badal_log_init, and for the level.
@@ -56,22 +61,41 @@ fn warnings() {
     var level = badal_log_init();
     assert(level >= 0 && level <= 5, "it gives the level");
     assert_eq(badal_log_init(), level, "... and the same again");
-    sakshi_set_level(2);
-    _badal_log_level = 2;
+    seen = 0;
+    assert_eq(_badal_log_set("loud"), 2, "a list that is not understood gives the level of warnings");
+    assert(seen == 1 && seen_level == 2 && sakshi_get_level() == 2, "... and one of them");
+    assert_streq(&seen_text, "badal::logging: BADAL_LOG not understood, using warn", "... that says so");
+    assert_eq(_badal_log_set("badal=error"), 1, "one that is understood gives its own");
+    assert(seen == 1 && sakshi_get_level() == 1, "... without a word");
+    assert(_badal_log_set(0) == 2 && seen == 1 && sakshi_get_level() == 2, "none at all is no mistake");
+    seen = 0;
     badal_wind_vector_field_uniform_surface(&w, -1, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
     assert(seen == 1 && seen_level == 2, "a grid that cannot be warns");
     assert_streq(&seen_text, "badal::soorat: a wind field of -1 × 2 is too large; it is left empty",
       "... with its size");
+    fl_fail_after(0);
+    badal_wind_vector_field_uniform_surface(&w, 3, 3, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+    fl_fail_after(-1);
+    assert_eq(seen, 2, "so does one that memory has no room for");
+    assert_streq(&seen_text, "badal::soorat: a wind field of {i} × {i} is too large; it is left empty",
+      "... with the text as it is, for want of memory for the size");
+    seen = 1;
     var m: BadalCloudCoverageMap;
     badal_cloud_coverage_map_init(&m, 0);
     badal_cloud_coverage_map_from_noise(&m, 0x7FFFFFFFFFFFFFFF, 2, 0.0, 0.0, 1.0, 0.5, 1.0, 1);
+    assert_streq(&seen_text,
+      "badal::soorat: a cloud coverage map of 9223372036854775807 × 2 is too large; it is left empty", "a cover");
     var r: BadalPrecipitationMap;
     badal_precipitation_map_init(&r, 0);
-    badal_precipitation_map_uniform(&r, 0x7FFFFFFFFFFFFFFF, 2, 0.0, 0.0, 1.0, 1.0, 0);
+    badal_precipitation_map_uniform(&r, 0x7FFFFFFFFFFFFFFF, 3, 0.0, 0.0, 1.0, 1.0, 0);
+    assert_streq(&seen_text,
+      "badal::soorat: a precipitation map of 9223372036854775807 × 3 is too large; it is left empty", "a rain map");
     var s: BadalAtmosphericSection;
     badal_atmospheric_section_init(&s, 0);
-    badal_atmospheric_section_isa(&s, 0.0, 1.0, 0x7FFFFFFFFFFFFFFF, 1.0, 2);
-    assert_eq(seen, 4, "so does each of the other three");
+    badal_atmospheric_section_isa(&s, 0.0, 1.0, 2, 1.0, 0x7FFFFFFFFFFFFFFF);
+    assert_streq(&seen_text,
+      "badal::soorat: an atmospheric section of 2 × 9223372036854775807 is too large; it is left empty", "a section");
+    assert_eq(seen, 4, "... and each warns once");
     sakshi_set_level(1);
     badal_wind_vector_field_uniform_surface(&w, -1, 2, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
     assert_eq(seen, 4, "none at the level of errors");

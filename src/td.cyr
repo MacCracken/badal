@@ -2,10 +2,11 @@
 # 004).
 #
 # A BadalTd is the exact sum h + m + l of three f64s, about 159 bits: |m| is at most half an ulp of h, and |l| of m.
-# Each operation here is good to some 2^-150 of its result, so a formula of a few dozen of them, even one that loses
-# forty bits to a cancellation, still has far more than an f64's 53 when _badal_td_round makes it an f64: one rounding,
-# of a value that is right to well past the last place. The arithmetic is IEEE add, subtract, multiply, divide and
-# square root on f64s and nothing else, so it gives the same bits on every target.
+# A sum or a difference here is good to some 2^-158 of its larger operand, a power to 2^-140 of its result and every
+# other operation to 2^-147 of its own, so a formula of a few dozen of them, even one that loses forty bits to a
+# cancellation, still has far more than an f64's 53 when _badal_td_round makes it an f64: one rounding, of a value that
+# is right to well past the last place. The arithmetic is IEEE add, subtract, multiply, divide and square root on f64s
+# and nothing else, so it gives the same bits on every target.
 #
 # The kernels are ganita's, the ones under its correctly rounded functions (lib/ganita.cyr, `_gcr_`): this file gives
 # them records, and answers for infinities, NaNs, zeros and arguments out of a kernel's range. An operation whose exact
@@ -57,11 +58,31 @@ fn _badal_td_round_f32(a: *BadalTd): f32 {
 }
 
 # Stores a three-word sum as a normalised r, or the IEEE result `plain` when the kernel's words are not finite.
+#
+# This is ganita's _gcr_td_norm, two passes of its _gcr_two_sum, written out: every operation ends here, and calls that
+# hand back three f64s take longer than the additions in them. The order of the additions is the kernel's, and so are
+# the bits.
 fn _badal_td_keep(r: *BadalTd, h: f64, m: f64, l: f64, plain: f64): i64 {
     var x: f64 = h + (m + l);
-    if (f64_is_finite(x) == 0) { return _badal_td_set(r, plain); }
-    var a, b, c = _gcr_td_norm(h, m, l);
-    return _badal_td_put(r, a, b, c);
+    if ((load64(&x) & 0x7FFFFFFFFFFFFFFF) >= 0x7FF0000000000000) { return _badal_td_set(r, plain); }
+    var ns: f64 = m + l;
+    var nv: f64 = ns - m;
+    var ne: f64 = (m - (ns - nv)) + (l - nv);
+    var nh: f64 = h + ns;
+    nv = nh - h;
+    var nu: f64 = (h - (nh - nv)) + (ns - nv);
+    var nm: f64 = nu + ne;
+    nv = nm - nu;
+    var nl: f64 = (nu - (nm - nv)) + (ne - nv);
+    var ho: f64 = nh + nm;
+    nv = ho - nh;
+    nu = (nh - (ho - nv)) + (nm - nv);
+    var mo: f64 = nu + nl;
+    nv = mo - nu;
+    r.h = ho;
+    r.m = mo;
+    r.l = (nu - (mo - nv)) + (nl - nv);
+    return 0;
 }
 
 # ── arithmetic ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -204,12 +225,15 @@ fn _badal_sum(p, n): f64 {
 # ── comparing ───────────────────────────────────────────────────────────────────────────────────────────────────────
 # A comparison with a NaN is 0, as IEEE's is.
 
-# 1 when a < b.
+# 1 when a < b. Next to the middle of two f64s a value has two spellings, with either of them for its first word, so
+# first words that are neighbours do not say which is the less.
 #must_use
 fn _badal_td_lt(a: *BadalTd, b: *BadalTd): i64 {
-    if (a.h != b.h) { return a.h < b.h; }
-    if (a.m != b.m) { return a.m < b.m; }
-    return a.l < b.l;
+    if (a.h == b.h && a.m == b.m) { return a.l < b.l; }
+    if (f64_abs(a.h - b.h) > f64_abs(a.h) * 0.0000000000000002220446049250313080847) { return a.h < b.h; }   # 2^-52
+    var r: BadalTd;
+    _badal_td_sub(&r, a, b);
+    return r.h < 0.0;
 }
 
 # 1 when a < x.
@@ -237,11 +261,10 @@ fn _badal_td_clamp(r: *BadalTd, a: *BadalTd, lo: f64, hi: f64): i64 {
 
 # ── exponentials and logarithms ─────────────────────────────────────────────────────────────────────────────────────
 
-# Past this |x|, e^x is far outside the 1e-270 to 1e270 that the limit covers, and _badal_td_exp rounds it to an f64. Up
-# to it what is lost is some 1e-323, the least f64, whatever the size of e^x.
+# How far the kernel's e^x goes. What is lost up to there is some 1e-323, the least f64, whatever the size of e^x.
 const _BADAL_TD_EXP_MAX = 700.0;
 
-# r = e^a.
+# r = e^a, past _BADAL_TD_EXP_MAX as the square of e^(a/2). It is 0 or infinite where an f64 is.
 fn _badal_td_exp(r: *BadalTd, a: *BadalTd): i64 {
     var size: f64 = f64_abs(a.h);
     if (size < _BADAL_TD_EXP_MAX) {
@@ -249,25 +272,37 @@ fn _badal_td_exp(r: *BadalTd, a: *BadalTd): i64 {
         var scale: f64 = _gcr_cr_pow2(_gcr_exp_acc_core(a.h, a.m, a.l, &y));
         return _badal_td_keep(r, y.h * scale, y.m * scale, y.l * scale, 0.0);
     }
+    if (size < 2.0 * _BADAL_TD_EXP_MAX) {
+        var root: BadalTd;
+        _badal_td_mul_d(&root, a, 0.5);
+        _badal_td_exp(&root, &root);
+        return _badal_td_mul(r, &root, &root);
+    }
     return _badal_td_set(r, ganita_f64_exp_cr(a.h));
 }
 
-# r = ln a: that of a.h, and ln(1 + t) with t = (a.m + a.l)/a.h, which is below 2^-52, by its first three terms.
+# r = ln(h + t) for h > 0 and a t below 2^-52 of it: ln h, and ln(1 + t/h) by its first three terms.
+fn _badal_td_ln_by(r: *BadalTd, h: f64, t: *BadalTd): i64 {
+    var head: BadalTd;
+    _badal_td_set(&head, 0.0);
+    if (h != 1.0) { _gcr_ln_acc_td(h, &head); }
+    var u: BadalTd;
+    _badal_td_div_d(&u, t, h);
+    var bend: f64 = u.h * u.h;
+    var tail: BadalTd;
+    _badal_td_prod_dd(&tail, u.h, u.h);
+    _badal_td_mul_d(&tail, &tail, -0.5);
+    _badal_td_add_d(&tail, &tail, (bend * u.h) / 3.0 - u.h * u.m);
+    _badal_td_add(&u, &u, &tail);
+    return _badal_td_add(r, &head, &u);
+}
+
+# r = ln a.
 fn _badal_td_ln(r: *BadalTd, a: *BadalTd): i64 {
     if (a.h > 0.0 && f64_is_finite(a.h) == 1) {
-        var head: BadalTd;
-        _badal_td_set(&head, 0.0);
-        if (a.h != 1.0) { _gcr_ln_acc_td(a.h, &head); }
         var t: BadalTd;
         _badal_td_put(&t, a.m, a.l, 0.0);
-        _badal_td_div_d(&t, &t, a.h);
-        var bend: f64 = t.h * t.h;
-        var tail: BadalTd;
-        _badal_td_prod_dd(&tail, t.h, t.h);
-        _badal_td_mul_d(&tail, &tail, -0.5);
-        _badal_td_add_d(&tail, &tail, (bend * t.h) / 3.0 - t.h * t.m);
-        _badal_td_add(&t, &t, &tail);
-        return _badal_td_add(r, &head, &t);
+        return _badal_td_ln_by(r, a.h, &t);
     }
     return _badal_td_set(r, ganita_f64_ln_cr(a.h));
 }
@@ -286,9 +321,15 @@ fn _badal_td_pow(r: *BadalTd, a: *BadalTd, b: *BadalTd): i64 {
 # r = ln(1 + a) for a > -1, as good near 0 as anywhere.
 fn _badal_td_ln1p(r: *BadalTd, a: *BadalTd): i64 {
     var p: BadalTd;
-    if (f64_abs(a.h) >= _BADAL_TD_SMALL) {
+    var size: f64 = f64_abs(a.h);
+    if ((size < 0.5) == 0) {
         _badal_td_add_d(&p, a, 1.0);
         return _badal_td_ln(r, &p);
+    }
+    if (size >= _BADAL_TD_SMALL) {                       # 1 + a in three words would lose what is below 2^-159
+        var near: f64 = 1.0 + a.h;
+        _badal_td_add_d(&p, a, 1.0 - near);
+        return _badal_td_ln_by(r, near, &p);
     }
     var k = 7;                                           # a (1 - a/2 + a²/3 - …), to a relative 2^-182
     _badal_td_set(&p, 0.0);
@@ -307,11 +348,13 @@ fn _badal_td_ln1p(r: *BadalTd, a: *BadalTd): i64 {
 # r = e^a - 1, as good near 0 as anywhere.
 fn _badal_td_expm1(r: *BadalTd, a: *BadalTd): i64 {
     var p: BadalTd;
-    if (f64_abs(a.h) >= _BADAL_TD_SMALL) {
+    var size: f64 = f64_abs(a.h);
+    if ((size < 0.00390625) == 0) {
         _badal_td_exp(&p, a);
         return _badal_td_add_d(r, &p, -1.0);
     }
-    var k = 7;                                           # a (1 + a/2 (1 + a/3 (…)))
+    var k = 7;                                           # a (1 + a/2 (1 + a/3 (…))), to a relative 2^-188
+    if (size >= _BADAL_TD_SMALL) { k = 17; }
     _badal_td_set(&p, 1.0);
     while (k > 1) {
         _badal_td_mul(&p, &p, a);
@@ -327,13 +370,16 @@ fn _badal_td_expm1(r: *BadalTd, a: *BadalTd): i64 {
 # Below 2^-26 the sine and the cosine are their series' first terms.
 const _BADAL_TD_SMALL = 0.00000001490116119384765625;
 
+# Where the kernel's table of sines ends: its last row is that of 201/256, and π/4 is 0.7854.
+const _BADAL_TD_SINE_END = 0.787109375;
+
 # s = sin(q π/2 + a) and c = cos(q π/2 + a) for |a| up to a little past π/4. The quarter turns q may be any integer.
-# Both are a NaN for any other a, which an angle that is not finite leaves.
+# Both are a NaN for any other a, which an angle that is not finite, or past 2^53 or so, leaves.
 fn _badal_td_sincos_quadrant(s: *BadalTd, c: *BadalTd, q, a: *BadalTd): i64 {
     var sine: BadalTd;
     var cosine: BadalTd;
     var size: f64 = f64_abs(a.h);
-    if ((size <= 1.0) == 0) {
+    if ((size < _BADAL_TD_SINE_END) == 0) {
         _badal_td_set(s, F64_NAN);
         return _badal_td_set(c, F64_NAN);
     }
@@ -397,7 +443,7 @@ fn _badal_td_sincos_d(s: *BadalTd, c: *BadalTd, x: f64): i64 {
     return 0;
 }
 
-# s = sin a and c = cos a for |a| up to 2^40, to 2^-115 there.
+# s = sin a and c = cos a for |a| up to 2^40, to 2^-115 there. Past 2^53 or so they are a NaN.
 fn _badal_td_sincos(s: *BadalTd, c: *BadalTd, a: *BadalTd): i64 {
     var q: f64 = f64_round(a.h / _BADAL_TD_PI_2[0]);
     var r: BadalTd;

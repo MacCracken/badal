@@ -3,6 +3,8 @@
 using namespace air;
 
 static R rad(const char *degrees) { return R(degrees) * pi() / R(180); }
+// Whether there is no place at a latitude, or a declination: |φ| > π/2. Of a NaN there is none to say.
+static bool past_pole(double angle) { return !(abs(R(angle)) <= pi() / R(2)); }
 // The sunrise's hour angle: arccos(-tan φ tan δ), and which kind of day it is.
 static int sunrise(const R &lat, const R &dec, R &omega) {
     R c = -(tan(lat) * tan(dec));
@@ -18,9 +20,11 @@ static Fao fao(const R &lat, long day) {
     f.kind = sunrise(lat, f.dec, f.omega);
     return f;
 }
+// Kasten and Young's air mass at |z|, and past π/2 that of the horizon, where cos z is 0.
 static R air_mass(const R &z) {
-    R degrees = clamp(z * R(180) / pi(), R(0), R(90));
-    return R(1) / (max(cos(z), R(0)) + R("0.50572") * pow(R("96.07995") - degrees, R("-1.6364")));
+    R degrees = abs(z) * R(180) / pi();
+    bool set = degrees > R(90);
+    return R(1) / ((set ? R(0) : cos(z)) + R("0.50572") * pow(R("96.07995") - (set ? R(90) : degrees), R("-1.6364")));
 }
 
 // The day's integral of τ^m cos z by the double exponential rule (Takahasi and Mori), its step halved until it settles.
@@ -58,8 +62,8 @@ static R insolation(const R &lat, long day, const R &tau) {
 }
 
 static void radiation() {
-    Arg latitude{'u', -1.5707963267948966, 1.5707963267948966, {0, 0.7853981633974483, 1.5707963267948966, -1.5707963267948966, 1.2, 0.35, 1.1617}};
-    Arg declination{'u', -0.41, 0.41, {0, 0.409, -0.409, 0.1}};
+    Arg latitude{'u', -1.5707963267948966, 1.5707963267948966, {0, 0.7853981633974483, 1.5707963267948966, -1.5707963267948966, 1.2, 0.35, 1.1617, 2, -3, NaN}};
+    Arg declination{'u', -0.41, 0.41, {0, 0.409, -0.409, 0.1, 2.5}};
     Arg hour{'u', -3.2, 3.2, {0, 1.5707963267948966, 3.141592653589793, 1e-8}};
     Arg day{'i', 1, 366, {}};
     Arg fraction{'u', -0.1, 1.1, {0, 1, 0.5, NaN}};
@@ -67,27 +71,30 @@ static void radiation() {
     auto zenith = [](const double *a) {
         Precision more(4000);                                         // cos z tells z = 1e-270 from 0 only past 1800 bits
         R c = sin(R(a[0])) * sin(R(a[1])) + cos(R(a[0])) * cos(R(a[1])) * cos(R(a[2])), hair = pow(R(2), R(-3900));
-        BEYOND = false;                                               // the hair is none of the angle's steps
-        if (R(1) - c < hair) return one(R(0));
-        if (R(1) + c < hair) return one(pi());
-        return one(acos(c));
+        bool over = R(1) - c < hair, under = R(1) + c < hair;
+        BEYOND = false;                                               // the hair and its neighbours are none of the angle's steps
+        return one(over ? R(0) : under ? pi() : acos(c));
     };
     add("badal_solar_zenith_angle", {latitude, declination, hour}, zenith);
     add_drawn("badal_solar_zenith_angle_overhead", [](std::mt19937_64 &g, double *a) {            // the sun all but overhead, or underfoot
         auto unit = [&] { return std::generate_canonical<double, 53>(g); };
-        auto small = [&] { return (g() % 4 ? std::exp(-80 * unit()) : 0.0) * (g() % 2 ? 1 : -1); };
-        a[0] = g() % 5 ? unit() - 0.5 : 0;
-        a[1] = (g() % 2 ? 1 : -1) * a[0] + small();
-        a[2] = (a[1] * a[0] >= 0 ? 0 : 3.141592653589793) + small();
+        auto small = [&] { return (g() % 4 ? std::exp((g() % 2 ? -80 : -600) * unit()) : 0.0) * (g() % 2 ? 1 : -1); };
+        bool past = g() % 4 == 0;                                     // the latitude is past a pole
+        double side = g() % 2 ? 1 : -1;
+        a[0] = past ? side * (1.6 + 1.5 * unit()) : g() % 5 ? unit() - 0.5 : 0;
+        a[1] = (g() % 2 ? 1 : -1) * (past ? side * 3.141592653589793 - a[0] : a[0]) + small();
+        a[2] = ((a[1] * a[0] >= 0) == past ? 3.141592653589793 : 0) + small();
     }, zenith);
     add("badal_solar_declination", {day}, [](const double *a) { return one(-rad("23.44") * cos(R(2) * pi() * (R(a[0]) + R(10)) / R(365))); });
     add("badal_hour_angle", {{'u', 0, 24, {12, 0, 6, 18, 24}}}, [](const double *a) { return one((R(a[0]) - R(12)) * rad("15")); });
     add("badal_day_length", {latitude, declination}, [](const double *a) {
+        if (past_pole(a[0]) || past_pole(a[1])) return one(nan_());
         R w;
         int kind = sunrise(R(a[0]), R(a[1]), w);
         return one(kind ? R(12 + 12 * kind) : w * R(24) / pi());
     });
     add("badal_sunrise_sunset", {latitude, declination}, [](const double *a) {
+        if (past_pole(a[0]) || past_pole(a[1])) return Answer().f(nan_()).f(nan_());
         R w;
         int kind = sunrise(R(a[0]), R(a[1]), w);
         if (kind) return Answer().f(R(6 - 6 * kind)).f(R(18 + 6 * kind));
@@ -116,7 +123,11 @@ static void radiation() {
         R t(a[1]);
         return one(a[1] <= 0 ? R(0) : R(a[0]) * K().sigma * t * t * t * t);
     });
-    Arg flux{'u', 0, 1100, {0, 1000, 400, 350, 1e-3}};
+    add("badal_atmospheric_longwave", {{'u', 0, 1, {0.75, 0.78, 0}}, kelvin}, [](const double *a) {
+        R t(a[1]);
+        return one(a[1] <= 0 ? R(0) : R(a[0]) * K().sigma * t * t * t * t);
+    });
+    Arg flux{'u', 0, 1100, {0, 1000, 400, 350, 1e-3, INFINITY}};
     add("badal_net_radiation", {flux, {'u', 0, 1, {0.3, 0, 1, 0.2}}, flux, flux}, [](const double *a) {
         Precision more(2000);
         return one((R(1) - R(a[1])) * R(a[0]) + R(a[2]) - R(a[3]));
@@ -125,20 +136,23 @@ static void radiation() {
         if (a[0] <= 0) return one(R(0));
         return one(R(a[0]) * R(21600) / (R("1.225") * R(1005) * R(1000)) * (R(1) - clamp(R(a[1]), R(0), R(1)) / R(2)));
     });
-    add("badal_equilibrium_temperature", {{'u', 0, 3000, {1361, 0}}, {'u', 0, 1.05, {0.3, 1, 0}}}, [](const double *a) {
-        R in = R(a[0]) * (R(1) - R(a[1]));
-        return one(in <= R(0) ? R(0) : pow(in / (R(4) * K().sigma), R(0.25)));
+    add("badal_equilibrium_temperature", {{'u', 0, 3000, {1361, 0, -100, INF}}, {'u', 0, 1.05, {0.3, 1, 0, 2, INF, -INF}}}, [](const double *a) {
+        if (std::isnan(a[0]) || std::isnan(a[1])) return one(nan_());
+        if (a[0] <= 0 || a[1] >= 1) return one(R(0));                     // no light, below 0 as well, or none taken in
+        return one(pow(R(a[0]) * (R(1) - R(a[1])) / (R(4) * K().sigma), R(0.25)));
     });
     add("badal_extraterrestrial_radiation_daily", {latitude, day}, [](const double *a) {
+        if (past_pole(a[0])) return one(nan_());
         R lat(a[0]);
         Fao f = fao(lat, a[1]);
         R w = f.kind > 0 ? R(0) : sin(f.omega);
         return one(R(1440) / pi() * R("0.0820") * f.dr * (f.omega * sin(lat) * sin(f.dec) + cos(lat) * cos(f.dec) * w));
     });
-    add("badal_air_mass", {{'u', -0.1, 1.7, {0, 1.5707963267948966, 1, 0.5}}}, [](const double *a) { return one(air_mass(R(a[0]))); });
+    add("badal_air_mass", {{'u', -0.1, 1.7, {0, 1.5707963267948966, 1.5707963267948968, 1, 0.5, 5, -2, NaN}}}, [](const double *a) { return one(air_mass(R(a[0]))); });
     add("badal_clear_sky_insolation_daily", {latitude, day, {'u', 0, 1, {0, 1, 0.7, 0.8, 0.75, 1.5, -1, 1e-6}}}, [](const double *a) {
+        if (std::isnan(a[0]) || std::isnan(a[2])) return one(nan_());                             // the integral of a NaN never settles
+        if (past_pole(a[0])) return one(nan_());
         R lat(a[0]);
-        if (abs(lat) > pi() / R(2)) return one(nan_());                  // past a pole
         if (a[2] >= 1) {
             Fao f = fao(lat, a[1]);
             R w = f.kind > 0 ? R(0) : sin(f.omega);
@@ -240,9 +254,9 @@ static void bridge() {
         R n = clamp(R(a[0]), R(0), R(1)), d = R(1) - R("0.9") * n, s = R("0.1") + R("0.85") * n;
         return Answer().f(d / (d + s)).f(s / (d + s));
     });
-    add("badal_atmosphere_to_growing_conditions", {{'u', 250, 320, {273.15, 300}}, {'u', -1, 40, {0, NaN}}, {'u', -30, 200, {0, 30, 90, 45, 180}}}, [](const double *a) {
-        R s = sin_part(R(a[2]), 360);
-        return Answer().f(R(a[0]) - K().kelvin).f(a[1] > 0 ? R(a[1]) : R(0)).f(a[2] > 0 && s > R(0) ? R(1361) * s * R("0.7") : R(0));
+    add("badal_atmosphere_to_growing_conditions", {{'u', 250, 320, {273.15, 300}}, {'u', -1, 40, {0, NaN}}, {'u', -30, 200, {0, 30, 90, 45, 180, NaN}}}, [](const double *a) {
+        R s = std::isfinite(a[2]) ? sin_part(R(a[2]), 360) : R(NaN);
+        return Answer().f(R(a[0]) - K().kelvin).f(a[1] > 0 ? R(a[1]) : R(0)).f(a[2] <= 0 || s <= R(0) ? R(0) : R(1361) * s * R("0.7"));
     });
     add("badal_frost_risk", {{'u', -15, 6, {3, -5, 0, NaN}}, {'i', 80, 320, {}}}, [](const double *a) {
         if (std::isnan(a[0]) || a[0] >= 3) return one(R(0));

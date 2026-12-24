@@ -77,19 +77,48 @@ fn _badal_pravash_refused(code, what: cstring, err: *BadalError): i64 {
     return _badal_fail(err, BADAL_ERR_COMPUTATION, "{s}: pravash refuses it with code {i}", what, code);
 }
 
+# x cos + y sin of a turn, or x cos - y sin when `less` is 1, for its sine s and cosine c.
+#must_use
+fn _badal_turned(turn: *BadalWideTurn, s: *BadalTd, c: *BadalTd, x: f64, y: f64, less): f64 {
+    var a: BadalTd;
+    var b: BadalTd;
+    _badal_td_mul_d(&a, c, x);
+    _badal_td_mul_d(&b, s, y);
+    # The size below which too little is left: 2^-80 of each term, and of what an error of the angle, which is a part of
+    # it, does to them.
+    var least: f64 = turn.angle * _BADAL_WIDE_PART;
+    least = least * f64_abs(s.h * x) + least * f64_abs(c.h * y);
+    least = least + f64_abs(a.h) * _BADAL_WIDE_PART + f64_abs(b.h) * _BADAL_WIDE_PART;
+    if (less == 1) { _badal_td_sub(&a, &a, &b); } else { _badal_td_add(&a, &a, &b); }
+    if (f64_abs(a.h) < least) { _badal_wide_turned(&a, turn, x, y, less); }
+    return _badal_td_round(&a);
+}
+
 # Turns the wind of a level plane by the Coriolis force over a time (s) at a latitude (rad): to the right in the
 # northern hemisphere, by the angle f dt, so the speed stays. Returns BADAL_ERR_NONE, or BADAL_ERR_INVALID_PARAMETER
-# with the grid as it was for an angle that is not finite or is 2^40 rad or more, some 240 million years: an f64's time
-# does not say where in its turn that ends.
+# with the grid as it was for a latitude or a time that is not finite.
 fn badal_apply_coriolis(grid: *PvFluidGrid, latitude_rad: f64, dt: f64): i64 {
+    if (f64_is_finite(latitude_rad) == 0 || f64_is_finite(dt) == 0) { return BADAL_ERR_INVALID_PARAMETER; }
+    var turn: BadalWideTurn;
+    var wide: i64[84];                                   # room for two of _BADAL_WIDE_SLOTS
+    turn.latitude_rad = latitude_rad;
+    turn.dt = dt;
+    turn.words = 0;
+    turn.s = &wide;
+    turn.c = &wide + 8 * _BADAL_WIDE_SLOTS;
     var s: BadalTd;
     var c: BadalTd;
     _badal_coriolis_td(&s, latitude_rad);
     _badal_td_mul_d(&s, &s, dt);
-    if ((f64_abs(s.h) < 1099511627776.0) == 0) { return BADAL_ERR_INVALID_PARAMETER; }
-    _badal_td_sincos(&s, &c, &s);
-    var a: BadalTd;
-    var b: BadalTd;
+    turn.angle = f64_abs(s.h);
+    if (turn.angle < 1099511627776.0) {
+        _badal_td_sincos(&s, &c, &s);
+    } else {                                             # from 2^40 rad: more bits of π than a triple-double has
+        _badal_wide_turn(&turn, 0);
+        _badal_wide_td(&s, turn.s, 0);
+        _badal_wide_td(&c, turn.c, 0);
+        turn.angle = 0.0;
+    }
     var x = grid.vx.data;
     var y = grid.vy.data;
     var n = grid.vx.len;
@@ -98,14 +127,8 @@ fn badal_apply_coriolis(grid: *PvFluidGrid, latitude_rad: f64, dt: f64): i64 {
     while (i < n) {
         var u: f64 = load64(x + 8 * i);
         var v: f64 = load64(y + 8 * i);
-        _badal_td_mul_d(&a, &c, u);                      # (u cos + v sin, v cos - u sin)
-        _badal_td_mul_d(&b, &s, v);
-        _badal_td_add(&a, &a, &b);
-        var east: f64 = _badal_td_round(&a);
-        _badal_td_mul_d(&a, &c, v);
-        _badal_td_mul_d(&b, &s, u);
-        _badal_td_sub(&a, &a, &b);
-        var north: f64 = _badal_td_round(&a);
+        var east: f64 = _badal_turned(&turn, &s, &c, u, v, 0);
+        var north: f64 = _badal_turned(&turn, &s, &c, v, u, 1);
         store64(x + 8 * i, load64(&east));
         store64(y + 8 * i, load64(&north));
         i = i + 1;
@@ -147,11 +170,11 @@ fn badal_apply_pressure_gradient(grid: *PvFluidGrid, pressure, n, density: f64, 
     _badal_td_set(&k, dt);
     _badal_td_div(&k, &k, &d);
     var y = 1;
-    while (y < ny - 1) {
+    while (y < ny - 1 && nx > 2) {                       # a grid without an inside has nothing to run through
         var i = y * nx + 1;
         while (i < (y + 1) * nx - 1) {
-            _badal_push(grid.vx.data + 8 * i, &k, pressure + 8 * i, 8);
-            _badal_push(grid.vy.data + 8 * i, &k, pressure + 8 * i, 8 * nx);
+            _badal_push(grid.vx.data + 8 * i, &k, pressure + 8 * i, 8, density, grid.dx, dt);
+            _badal_push(grid.vy.data + 8 * i, &k, pressure + 8 * i, 8 * nx, density, grid.dx, dt);
             i = i + 1;
         }
         y = y + 1;
@@ -159,8 +182,9 @@ fn badal_apply_pressure_gradient(grid: *PvFluidGrid, pressure, n, density: f64, 
     return BADAL_ERR_NONE;
 }
 
-# Adds k (P before - P after) to the f64 at `wind`, the two being `step` bytes on either side of `at`.
-fn _badal_push(wind, k: *BadalTd, at, step): i64 {
+# Adds k (P before - P after), for k = dt/(2 ρ dx), to the f64 at `wind`, the two being `step` bytes on either side of
+# `at`.
+fn _badal_push(wind, k: *BadalTd, at, step, density: f64, dx: f64, dt: f64): i64 {
     var before: f64 = load64(at - step);
     var after: f64 = load64(at + step);
     var v: f64 = load64(wind);
@@ -168,6 +192,7 @@ fn _badal_push(wind, k: *BadalTd, at, step): i64 {
     _badal_td_sum_dd(&d, before, -after);
     _badal_td_mul(&d, &d, k);
     _badal_td_add_d(&d, &d, v);
+    if (_badal_wide_lost(d.h, v) == 1) { _badal_wide_push(&d, v, before, after, density, dx, dt); }
     v = _badal_td_round(&d);
     store64(wind, load64(&v));
     return 0;
@@ -233,7 +258,7 @@ fn badal_add_rainfall(water: *PvShallowWater, rain, n, dt_hours: f64, err: *Bada
     while (i < n) {
         var h: f64 = load64(water.height.data + 8 * i);
         var ground: f64 = load64(water.ground.data + 8 * i);
-        if (ground > h || h != h) { h = ground; }
+        if (ground > h) { h = ground; }
         h = _badal_rained(h, rain + 8 * i, dt_hours);
         store64(water.height.data + 8 * i, load64(&h));
         i = i + 1;

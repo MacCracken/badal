@@ -1,0 +1,124 @@
+# wide.tcyr — the wide arithmetic for sums that cancel (src/wide.cyr), against exact numbers. What is built on it, the
+# Coriolis force, the pressure's gradient and Penman's fraction, is judged by the truth and by coupling.tcyr.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+var a: i64[42];
+var b: i64[42];
+var c: i64[42];
+var d: i64[42];
+
+# The f64 that the wide number at p rounds to.
+fn told(p): f64 {
+    var r: BadalTd;
+    _badal_wide_td(&r, p, 0);
+    return _badal_td_round(&r);
+}
+# 2^k.
+fn two(k): f64 {
+    if (k < -1022) { return _gcr_cr_pow2(k + 1000) * _gcr_cr_pow2(-1000); }
+    return _gcr_cr_pow2(k);
+}
+
+var some: f64[8] = { 0.0, 1.0, -1.5, 0.1, -101325.0, 0.0, 0.0, 0.0 };
+
+fn numbers() {
+    test_group("wide numbers");
+    some[5] = two(-1074);                                # the least f64, the least normal one and the greatest
+    some[6] = -two(-1022);
+    some[7] = _badal_wide_piece(0x1FFFFFFFFFFFFF, 971);
+    var bad = 0;
+    var i = 0;
+    while (i < 8) {
+        var n = 5;
+        while (n <= 40) {
+            _badal_wide_of(&a, n, some[i]);
+            if ((told(&a) == some[i]) == 0) { bad = bad + 1; }
+            _badal_wide_times(&b, n, &a, 7, 1);
+            _badal_wide_times(&b, n, &b, 1, 7);
+            _badal_wide_add(&b, n, &b, &a, 1);
+            if (b[0] != _BADAL_WIDE_ZERO && b[0] > a[0] - 64 * n + 4) { bad = bad + 1; }
+            n = n + 7;
+        }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "f64s of every size go in and come out, and 7 x/7 is x to the last bits");
+    _badal_wide_of(&a, 5, two(1000));
+    _badal_wide_mul(&a, 5, &a, &a);
+    var endless: f64 = F64_POS_INF;
+    same(told(&a), endless, "past the greatest it is infinite");
+    var r: BadalTd;
+    _badal_wide_td(&r, &a, 2000);
+    same(_badal_td_round(&r), 1.0, "... unless it is scaled");
+    _badal_wide_of(&a, 5, -two(-1000));
+    _badal_wide_mul(&a, 5, &a, &a);
+    same(told(&a), -0.0, "below the least it is 0");
+}
+
+fn sums() {
+    test_group("sums that cancel");
+    var n = _BADAL_WIDE_LAST;
+    _badal_wide_of(&a, n, some[7]);
+    _badal_wide_of(&b, n, some[5]);
+    _badal_wide_add(&c, n, &a, &b, 0);
+    _badal_wide_add(&c, n, &c, &a, 1);
+    same(told(&c), some[5], "the last width keeps the least f64 beside the greatest");
+    _badal_wide_of(&d, n, 0.1);
+    _badal_wide_add(&c, n, &a, &b, 1);                   # 0.1 (a - b) - 0.1 a + 0.1 b
+    _badal_wide_mul(&c, n, &d, &c);
+    _badal_wide_mul(&a, n, &d, &a);
+    _badal_wide_mul(&b, n, &d, &b);
+    _badal_wide_add(&c, n, &c, &a, 1);
+    assert(c[0] == b[0] && c[1] == 1, "... and in a product");
+    _badal_wide_add(&c, n, &c, &b, 0);
+    assert(c[0] == _BADAL_WIDE_ZERO && _badal_wide_sure(&c, a[0], n) == 1, "what is 0 comes out as 0");
+    assert(_badal_wide_sure(&c, a[0], 5) == 0, "... which a lesser width is not sure of");
+    assert(_badal_wide_lost(two(-81), 1.0) == 1 && _badal_wide_lost(two(-79), -1.0) == 0, "80 bits are too many");
+    assert(_badal_wide_lost(F64_NAN, 1.0) == 0 && _badal_wide_lost(0.0, 0.0) == 0, "a NaN and nothing have lost none");
+}
+
+var angle: f64[7] = { 0.0, 0.5, -0.8, 3.141592653589793, 1000000.0, -1099511627776.0, 0.0 };
+
+# π/2 = 0.C90FDAA2 2168C234 C4C6628B 80DC1CD1 29024E08 8A67CC74 ... 2^1, whose first words are in RFC 3526 too.
+fn angles() {
+    test_group("angles");
+    var n = _BADAL_WIDE_LAST;
+    _badal_wide_quarter(&a, n);
+    assert(a[0] == 1 && a[1] == 0 && a[2] == 0xC90FDAA22168C234 && a[3] == 0xC4C6628B80DC1CD1 && a[4]
+      == 0x29024E088A67CC74 && a[39] == 0xCEE3D2261AD2EE6B && a[40] == 0xF12FFA06D98A0864, "π/2 to 2,496 bits");
+    _badal_wide_quarter(&b, 5);
+    assert(b[2] == a[2] && b[3] == a[3] && b[4] == a[4] && b[5] == a[5], "... and to 256");
+    angle[6] = two(1023);
+    var s: i64[42];
+    var bad = 0;
+    var i = 0;
+    while (i < 7) {
+        _badal_wide_of(&b, n, angle[i]);
+        _badal_wide_sincos(&s, &c, n, &b, &a);
+        var sine: BadalTd;
+        var cosine: BadalTd;
+        _badal_td_sincos_d(&sine, &cosine, angle[i]);
+        if (told(&s) != _badal_td_round(&sine) || told(&c) != _badal_td_round(&cosine)) { bad = bad + 1; }
+        _badal_wide_mul(&s, n, &s, &s);
+        _badal_wide_mul(&c, n, &c, &c);
+        _badal_wide_add(&s, n, &s, &c, 0);
+        _badal_wide_of(&c, n, 1.0);
+        _badal_wide_add(&s, n, &s, &c, 1);
+        if (s[0] > -64 * n + 12) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "sines and cosines are a triple-double's to an f64, and their squares add up to 1 in 2,548 bits");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    numbers();
+    sums();
+    angles();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

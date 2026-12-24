@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # hygiene.sh — every Cyrius file formatted and lint-clean, the library and its examples documented, the entry vetted, each bundle
-# lint-clean and vetted, and no suite that counts live blocks with the counting off. One line a refusal.
+# lint-clean and vetted, no suite that counts live blocks with the counting off, and `#must_use` over each public function that returns a
+# number or a name: an f64, an f32, a string or several, or an i64 of arguments that it only reads. One line a refusal.
 #
 # `cyrius lint` exits 0 with warnings, so its warning lines are read, not only its status.
 set -u
@@ -43,6 +44,18 @@ wait
 for f in $(grep -l 'fl_live_count()' tests/*.tcyr tests/*.fcyr); do # 0 unless poison mode is on, which check.cyr's begin() sees to
     grep -qE 'fl_poison_enable\(\)|^ +begin\(\)' "$f" || echo "FAIL $f calls fl_live_count and never fl_poison_enable: it counts nothing" >> "$OUT/live"
 done
+awk '
+    FNR == 1 { marked = 0; head = "" }
+    /^#must_use$/ { marked = 1 }
+    /^#/ { next }
+    /^fn badal_/ { name = $2; sub(/\(.*/, "", name); at = FNR; head = " " }
+    head != "" {
+        head = head $0
+        if (!/\{/) next
+        if (!marked && (head ~ /\): *(f64|f32|cstring|\([^)]*\)) *\{/ || head ~ /\): *i64 *\{/ && head !~ /\*|out[,)]|\(\)/)) print "FAIL must_use " FILENAME ":" at ": " name " returns only its answer and is not #must_use"
+        head = ""
+    }
+    { marked = 0 }' src/*.cyr > "$OUT/must_use"
 cat "$OUT"/*
 fails=$(cat "$OUT"/* | grep -c '^FAIL')
 echo "hygiene: $files files and bundles: $fails failures"

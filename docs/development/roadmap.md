@@ -51,7 +51,7 @@
 
 - [x] Toolchain: MSRV 1.100 (edition 2024); pravash 1.3, ushma 1.4, criterion 0.8
 - [x] Full ISA / US76 to 84.852 km; exact pressure and density altitude; geopotential ↔ geometric
-- [x] Reference-checked formulas: NWS heat index, SPC SCP/STP, Evans & Doswell DCP, WMO rain
+- [x] Reference-checked formulas: NWS heat index, SPC SCP/STP/DCP, WMO rain
       intensity and Beaufort, ICAO QNH, WMO MSLP reduction, ISO 9613-1 absorption, FAO-56 γ
 - [x] Coupling: correct-sign Boussinesq buoyancy on θ′, exact Coriolis rotation, documented
       vertical-slice vs horizontal-plane geometry
@@ -69,6 +69,14 @@
 - [x] One error limit: every result within 1 ulp of the exact one, the same bits on x86_64, aarch64 and Windows
       ([ADR 002](../adr/002-one-error-limit.md))
 - [x] Every kind of difference from 1.1.1 recorded with both values ([conflicts.md](conflicts.md))
+- [x] Tagged and released, by the maintainer
+
+## 2.0.1 — audit and repairs (2026-12-23)
+
+- [x] P(-1) audit of 2.0.0: 123 findings ([report](../audit/2026-12-23-audit.md)), repaired but for one that is another repository's
+- [x] 1 ulp where a sum cancels past 150 bits: Coriolis, pressure gradient, Penman-Monteith (`src/wide.cyr`)
+- [x] A limit, a NaN or an error at each edge, never a number that would pass for a measurement
+- [x] Every call ends; every public function has a truth; the gates fail when what they check is missing
 - [ ] Tagged and released, by the maintainer
 
 ## Better models
@@ -103,7 +111,7 @@ these are leads, not citations.
 
 ## hisab
 
-The five gaps of [upstream-gaps.md](upstream-gaps.md): solvers, an integrator, quadrature and noise past f64 precision, and a PCG32
+The first five gaps of [upstream-gaps.md](upstream-gaps.md): solvers, an integrator, quadrature and noise past f64 precision, and a PCG32
 constructor with a stream. As each closes there, badal's stand-in goes.
 
 ## Watch List

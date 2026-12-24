@@ -1,4 +1,9 @@
 # severe.cyr — the composite parameters that say whether a storm may turn severe: supercells, tornadoes and derechos.
+#
+# Each index is 0, not the product, where a factor is at or below 0: the Storm Prediction Center displays no supercell
+# index below 0 either. The helicities are those of storms that turn as the northern hemisphere's right-moving ones do.
+# One that turns the other way, as a left-moving storm or most south of the equator, has a helicity below 0: give its
+# size.
 
 # How great the threat is. Append-only, and in order.
 enum BadalThreatLevel {
@@ -30,9 +35,10 @@ fn badal_threat_level_name(level): cstring {
 }
 
 # The Supercell Composite Parameter: (CAPE/1000)(SRH/50) times the shear over 20 m/s, 1 at most and 0 below 10 m/s. For
-# the most unstable CAPE (J/kg), the effective or 0-6 km bulk wind difference (m/s) and the effective or 0-3 km
-# helicity (m²/s²). Over 1 favours supercells. Thompson et al. (2004), as the Storm Prediction Center has it, without
-# the factor for the inhibition it now adds.
+# the most unstable CAPE (J/kg), the effective or 0-6 km bulk wind difference (m/s) and the effective helicity (m²/s²).
+# Halve a 0-3 km helicity first: Thompson et al. (2003), eq. 3, divide that one by 100. 0 for a CAPE or a helicity at or
+# below 0. Over 1 favours supercells. Thompson et al. (2004), as the Storm Prediction Center has it, without the factor
+# for the inhibition it now adds.
 #must_use
 fn badal_supercell_composite(cape: f64, shear_0_6km: f64, storm_relative_helicity: f64): f64 {
     if (cape <= 0.0 || shear_0_6km < 10.0 || storm_relative_helicity <= 0.0) { return 0.0; }
@@ -47,8 +53,9 @@ fn badal_supercell_composite(cape: f64, shear_0_6km: f64, storm_relative_helicit
 
 # The Significant Tornado Parameter, fixed layer: (CAPE/1500)(SRH/150) times ((2000 - LCL)/1000), held to [0, 1], and
 # the 0-6 km bulk wind difference over 20 m/s, 1.5 at most and 0 below 12.5 m/s. For the surface-based CAPE (J/kg), the
-# 0-1 km helicity (m²/s²) and the condensation level's height (m). Over 1 favours strong tornadoes. Thompson et al.
-# (2003), without the inhibition's factor.
+# 0-1 km helicity (m²/s²) and the condensation level's height (m). 0 for a CAPE or a helicity at or below 0. Over 1
+# favours strong tornadoes. Thompson et al. (2012), with the Storm Prediction Center's fixed layers and without the
+# inhibition's factor.
 #must_use
 fn badal_significant_tornado(cape: f64, bulk_wind_diff: f64, storm_relative_helicity: f64, lcl_height_m: f64): f64 {
     if (cape <= 0.0 || bulk_wind_diff < 12.5 || storm_relative_helicity <= 0.0) { return 0.0; }
@@ -65,24 +72,28 @@ fn badal_significant_tornado(cape: f64, bulk_wind_diff: f64, storm_relative_heli
     return _badal_td_round(&r);
 }
 
-# The Derecho Composite Parameter for a CAPE alone, the downdraft's taken as the 980 J/kg that makes its factor 1.
+# The Derecho Composite Parameter for a CAPE alone, the downdraft's taken as the 980 J/kg that makes its factor 1. 0
+# where any argument is at or below 0.
 #must_use
 fn badal_derecho_composite(cape: f64, shear_0_6km: f64, mean_wind_0_6km: f64): f64 {
     return badal_derecho_composite_full(980.0, cape, shear_0_6km, mean_wind_0_6km);
 }
 
 # The Derecho Composite Parameter: (DCAPE/980)(CAPE/2000)(shear/20 kt)(mean wind/16 kt), for the downdraft's and the
-# most unstable CAPE (J/kg) and the 0-6 km shear and mean wind (m/s). A knot is 1852 m an hour. Over 2 favours a
-# derecho. Evans & Doswell (2001).
+# most unstable CAPE (J/kg) and the 0-6 km shear and mean wind (m/s). A knot is 1852 m an hour. 0 where any argument is
+# at or below 0. The Storm Prediction Center's index, from the 113 derechos of Evans & Doswell (2001); over 2 favours a
+# derecho (National Weather Service, WDTD).
 #must_use
 fn badal_derecho_composite_full(dcape: f64, mucape: f64, shear_0_6km: f64, mean_wind_0_6km: f64): f64 {
     if (dcape <= 0.0 || mucape <= 0.0 || shear_0_6km <= 0.0 || mean_wind_0_6km <= 0.0) { return 0.0; }
     var r: BadalTd;
-    _badal_td_prod_dd(&r, shear_0_6km, mean_wind_0_6km);
-    _badal_td_mul_d(&r, &r, dcape);
-    _badal_td_mul_d(&r, &r, mucape);
-    _badal_td_mul_d(&r, &r, 12960000.0);                 # 3600²
-    _badal_td_div_d(&r, &r, 2151235788800000.0);         # 980 × 2000 × 20 × 16 × 1852²
+    var x: f64[4];
+    x[0] = dcape;
+    x[1] = mucape;
+    x[2] = shear_0_6km;
+    x[3] = mean_wind_0_6km;
+    _badal_td_set(&r, 12960000.0);                       # 3600²
+    _badal_td_mul_each(&r, &x, 4, 2151235788800000.0);   # 980 × 2000 × 20 × 16 × 1852²
     return _badal_td_round(&r);
 }
 
@@ -100,7 +111,9 @@ fn badal_bulk_richardson_number(cape: f64, bulk_shear: f64): f64 {
     return _badal_td_round(&r);
 }
 
-# The energy-helicity index: CAPE (J/kg) × helicity (m²/s²)/160000. Over 1 favours tornadoes, over 2 strong ones.
+# The energy-helicity index: CAPE (J/kg) × helicity (m²/s²)/160000. 0 for a CAPE or a helicity at or below 0. From 1
+# supercells and tornadoes are possible, from 2.5 more likely, and from 3 strong ones possible (National Weather
+# Service, Louisville).
 #must_use
 fn badal_energy_helicity_index(cape: f64, storm_relative_helicity: f64): f64 {
     if (cape <= 0.0 || storm_relative_helicity <= 0.0) { return 0.0; }
@@ -111,7 +124,7 @@ fn badal_energy_helicity_index(cape: f64, storm_relative_helicity: f64): f64 {
 }
 
 # The threat for a Supercell Composite and a Significant Tornado Parameter: high over 8 or 4, moderate over 4 or 2,
-# enhanced over 2 or 1, slight over 1 and marginal over 0.5 by the first alone.
+# enhanced over 2 or 1, slight over 1 and marginal over 0.5 by the first alone. A NaN is over none of them.
 #must_use
 fn badal_classify_threat(scp: f64, stp: f64): i64 {
     if (stp > 4.0 || scp > 8.0) { return BADAL_THREAT_HIGH; }

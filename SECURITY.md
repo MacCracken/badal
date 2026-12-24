@@ -10,12 +10,16 @@
 ## Scope
 
 Badal is a computation library with no network access and no file I/O. With `-D BADAL_LOGGING`
-it reads one environment variable, `BADAL_LOG`. Relevant issues are reads or writes outside a
+it reads one environment variable, `BADAL_LOG`, and writes warnings to standard error. Relevant issues are reads or writes outside a
 block, crashes, unbounded allocations or hangs reachable from public functions or deserialized
 inputs (for example a `BadalAtmosphericState` or a soorat grid read from untrusted JSON), and
-silently wrong results: any past 1 ulp of the exact value.
+silently wrong results: any past 1 ulp of the exact value, where
+[ADR 002](docs/adr/002-one-error-limit.md) says that the limit holds.
 
-A caller vouches for the addresses and counts it passes, as in any Cyrius library.
+A caller vouches for the addresses and counts it passes, as in any Cyrius library. It
+also holds an index into a grid read from JSON to the list's `len`: the dimensions are
+the document's, and `{"coverage":[0.5],"dimensions":[40000,40000],"origin":[0,0],"spacing":1}`
+is read with one cell.
 
 ## Reporting a Vulnerability
 

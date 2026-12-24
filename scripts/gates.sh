@@ -41,7 +41,8 @@ join() { # report what has run
     local name seconds rc
     wait
     for name in "${NAMES[@]}"; do
-        read -r seconds rc < "$OUT/$name.rc"
+        seconds=0 rc="unknown: it was stopped"
+        [ ! -s "$OUT/$name.rc" ] || read -r seconds rc < "$OUT/$name.rc"
         if [ "$rc" = 0 ]; then
             printf 'ok   %-18s %4d s  %s\n' "$name" "$seconds" "$(tr -d '\r' < "$OUT/$name.log" | grep -vE '^note|^ +note|^$' | tail -1 | cut -c1-120)"
         else
@@ -58,7 +59,7 @@ staged() { git diff --cached 2> /dev/null | sha256sum; }
 echo "gates: badal $(cat VERSION) at $(git rev-parse --short HEAD 2> /dev/null), $(cyrius version 2>&1 | head -1)"
 LIB=$(library)
 STAGED=$(staged)
-run lock '49 deps|deps locked|verified|resolved' cyrius deps --locked
+run lock 'are exactly what the tags resolve' cyrius deps --locked --features thermo,fluids        # ushma and pravash too
 join
 [ ${#FAILED[@]} -eq 0 ] || { echo "gates: stopped: lib/ or cyrius.lock is not what the manifest resolves to"; exit 1; }
 
@@ -68,13 +69,13 @@ beside rust-tests '^rust tests: .* 0 problems$' $PY scripts/rust_tests.py
 beside doc-links '^doc links: .* 0 broken$' $PY scripts/doc_links.py
 run golden '^golden: .* is what the truth gives$' bash scripts/oracle/truth.sh --golden check
 join
-# The ranges that weather has, then all the sizes that no product of a formula takes out of the limit's reach.
-for range in "weather --seed $((RANDOM + 1))" "wide --seed $((RANDOM + 1)) --wide 60"; do
+# The ranges that weather has, then all the sizes that no product of a formula takes out of the limit's reach, then all it holds for.
+for range in "weather --rows 2000 --seed $((RANDOM + 1))" "wide --rows 2000 --seed $((RANDOM + 1)) --wide 60" "widest --rows 500 --seed $((RANDOM + 1)) --wide 270"; do
     # shellcheck disable=SC2086
     set -- $range
     name=$1
     shift
-    run "truth-$name" '^bits: pe gives elf.s answers, bit for bit$' bash scripts/oracle/truth.sh --rows 2000 --targets elf,aarch64,pe "$@"
+    run "truth-$name" '^bits: one answer on 3 targets, within the limit$' bash scripts/oracle/truth.sh --targets elf,aarch64,pe "$@"
     echo "truth: $*, $(grep '^truth: .* judged' "$OUT/truth-$name.log")"
 done
 join
@@ -115,14 +116,14 @@ for t in elf aarch64 pe; do
 done
 
 # ── the suites, and the sources ─────────────────────────────────────────────────────────────────────────────────────
-run suites '^suites: pe: ' bash scripts/suites.sh elf bounds logging aarch64 pe
+run suites '^suites: all passed$' bash scripts/suites.sh elf bounds logging aarch64 pe
 grep '^suites' "$OUT/suites.log"
 beside hygiene '^hygiene: .* 0 failures$' bash scripts/hygiene.sh
-beside test '^[1-9][0-9]* passed, 0 failed$' cyrius test
+beside test "^$(find tests -name '*.tcyr' | wc -l) passed, 0 failed\$" cyrius test
 join
 run bench '=== 1 passed, 0 failed ===' cyrius bench
 run fuzz '=== 1 passed, 0 failed ===' cyrius fuzz --poison=ab --bounds
-run coverage 'Functions executed' cyrius coverage --exec --min 80
+run coverage 'gate OK: 100% executed' cyrius coverage --exec --min 100
 join
 
 [ "$LIB" = "$(library)" ] || FAILED+=("lib/ or cyrius.lock changed during the run")

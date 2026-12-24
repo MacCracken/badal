@@ -13,6 +13,7 @@ src
 ├── logging.cyr        — the level of BADAL_LOG, warnings through sakshi (-D BADAL_LOGGING)
 ├── json.cyr           — the readers and writers behind each *_to_json and *_from_json
 ├── td.cyr             — triple-double arithmetic, exp, ln, sin, cos, atan2, a root finder, and the one rounding
+├── wide.cyr           — integers of 320 to 2,560 bits for the few sums that cancel past a triple-double, and for angles of any size
 ├── atmosphere.cyr     — 7-layer ISA / US76 to 84.852 km, BadalAtmosphericState (validated, also when read),
 │                        standard density, pressure/density altitude (exact inverses), geopotential ↔ geometric
 ├── pressure.cyr       — barometric formula, PGF, geostrophic wind (speed and vector), MSLP reduction, QNH (ICAO)
@@ -25,10 +26,10 @@ src
 ├── radiation.cyr      — solar geometry, irradiance, Kasten-Czeplak clouds, longwave, net radiation, DTR, day length,
 │                        FAO-56 R_a, daily clear-sky insolation, air mass
 ├── mesoscale.cyr      — sea/land breeze, katabatic/anabatic, valley wind, UHI heuristic, canyon SVF
-├── severe.cyr         — SCP, STP (SPC), DCP (Evans & Doswell, single-CAPE and full), BRN, EHI, threat level
+├── severe.cyr         — SCP, STP, DCP (SPC; the DCP single-CAPE and full), BRN, EHI, threat level
 ├── bridge.cyr         — primitive-value bridges for pavan, goonj (ISO 9613-1 absorption), prakash, vanaspati
 ├── soorat.cyr         — render grids, seeded cloud-cover and turbulence fields
-├── thermal.cyr        — ushma surface energy balance, FAO-56 ET₀, heat fluxes (dist/badal-thermo.cyr)
+├── thermal.cyr        — surface energy balance, FAO-56 ET₀, heat fluxes, with ushma's materials (dist/badal-thermo.cyr)
 └── coupling.cyr       — pravash vertical-slice convection and horizontal-plane forcing, floods (dist/badal-fluids.cyr)
 ```
 
@@ -47,12 +48,13 @@ badal fields ──> soorat ──> render-ready grids
 ## How a function computes
 
 f64s come in, the formula runs in triple-double, and one rounding at the end gives the f64 ([ADR 004](../adr/004-triple-double-evaluation.md)).
-A decision compares the exact value with its limit. The render grids round once to f32 in the same way.
+A decision compares the exact value with its limit. The render grids round once to f32 in the same way. Three functions work a sum that cancels
+past a triple-double again in wide.cyr.
 
 - **Atmosphere** — piecewise-linear temperature per layer; hydrostatic pressure from the layers' base pressures, kept as triple-doubles.
   Pressure and density altitude invert the layer formulas in closed form (density is monotone in altitude in every layer).
 - **Condensation level and wet bulb** — Newton's method in a bracket, to the last bits of a triple-double.
-- **Pseudo-adiabat** — a Taylor series of degree 40 in ln P, its step set by its last term and held to the equation. A sounding's CAPE and CIN are the integrals of
+- **Pseudo-adiabat** — a Taylor series of degree 40 in ln P, its step set by its last two terms and held to the equation. A sounding's CAPE and CIN are the integrals of
   those series between their crossings with the environment.
 - **Daily insolation** — FAO-56 R_a in closed form; under a clear sky a 20-point Gauss-Legendre rule, halved until it settles.
 - **Coupling, vertical slice** — the pravash density field carries the potential-temperature anomaly θ′; Boussinesq buoyancy g·θ′/θ_ref along
@@ -70,7 +72,8 @@ See [math.md](math.md) for every formula, coefficient, and source.
 | The same, without MPFR | `tests/truth.tcyr`, which replays `tests/golden/truth.tsv` |
 | Arguments of any size and kind end, and give one digest on every target | `tests/bits.tcyr` |
 | The crate's tests, benches and example | `tests/*.tcyr`, `tests/speed.bcyr`, `docs/examples/`; the list is held by `scripts/rust_tests.py` |
-| Damaged JSON and memory that runs out | `tests/json.fcyr`, under poisoned memory and bounds checks |
+| The same bits with subnormals flushed to zero | `tests/flush.tcyr`, on the golden rows |
+| Damaged JSON and memory that runs out | `tests/json.fcyr`, under poisoned memory and bounds checks, and `tests/records.tcyr` |
 | The crate's side of each conflict | `scripts/oracle/conflicts.py` |
 
 `scripts/gates.sh` runs all of it, and CI runs that.
@@ -90,5 +93,5 @@ See [math.md](math.md) for every formula, coefficient, and source.
   ([ADR 005](../adr/005-hisab-as-the-math-layer.md), [upstream gaps](../development/upstream-gaps.md))
 - **ganita**, in Cyrius's stdlib — the kernels under the triple-double arithmetic
 - **pravash** (`dist/badal-fluids.cyr`) — grid Navier-Stokes and shallow water
-- **ushma** (`dist/badal-thermo.cyr`) — conduction and radiation transfer
+- **ushma** (`dist/badal-thermo.cyr`) — its materials, and its checks of a conduction's and a radiation's arguments; the values are badal's own
 - **sakshi**, in the stdlib (`-D BADAL_LOGGING`) — events

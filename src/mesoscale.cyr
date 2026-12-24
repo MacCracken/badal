@@ -27,11 +27,12 @@ fn badal_sea_land_breeze(land_temp_k: f64, sea_temp_k: f64, boundary_layer_depth
     _badal_td_abs(&dt, &dt);
     _badal_td_set(&h, boundary_layer_depth_m);
     var speed: f64 = _badal_buoyant_speed(1.0, &h, &dt, &mean);
-    if (land_temp_k < sea_temp_k) { return -speed; }
+    if (land_temp_k < sea_temp_k && speed == speed) { return -speed; }        # a NaN keeps its sign
     return speed;
 }
 
-# How far inland a sea breeze's front has come (km) after so many hours, at half the breeze's speed (m/s): 1.8 V t.
+# How far inland a sea breeze's front has come (km) after so many hours, at half the breeze's speed (m/s): 1.8 V t. 0
+# for a speed or a time at or below 0: a breeze from the land, whose speed is below 0, brings no front inland.
 #must_use
 fn badal_sea_breeze_penetration_km(breeze_speed_ms: f64, elapsed_hours: f64): f64 {
     if (breeze_speed_ms <= 0.0 || elapsed_hours <= 0.0) { return 0.0; }
@@ -82,7 +83,8 @@ fn badal_valley_wind_phase(solar_hour: f64): f64 {
 
 # How much warmer a city is than its surroundings (K), from its population, the wind (m/s) and the cloud cover, held to
 # [0, 1]: (P/10000)^0.27 × (1 - 0.6 n)/(1 + 0.3 (V - 0.5)), the last as if calm up to 0.5 m/s. A rough rule on the
-# power Oke found (1973); it is not his equation, and gives less for a large city.
+# power Oke found (1973); it is not his equation, and gives about a third of it for a city of any size (his is 2.8 to
+# 4.4 times this for 0.5 to 10 m/s). 0 for a population at or below 0.
 #must_use
 fn badal_urban_heat_island(population: f64, wind_speed_ms: f64, cloud_fraction: f64): f64 {
     if (population <= 0.0) { return 0.0; }

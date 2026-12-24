@@ -23,14 +23,19 @@ template <class F> R root(F f, R lo, R hi) {
 }
 
 struct Lcl { long code; R p, t, z; };
-// Where the parcel's dew point, that of the vapour pressure w P/(ε + w), is its temperature.
-inline Lcl lcl(const R &t0, const R &dew, const R &p0) {                                 // K, °C, Pa
+// Where the parcel's dew point, that of the vapour pressure w P/(ε + w), is its temperature. The vapour pressure is that of the dew point,
+// or of the air's own temperature where the dew point is above it: then the parcel is saturated and its level is where it starts. The air
+// must have vapour (a dew point over the pole of Bolton's formula) and a pressure above that of its vapour, or it has no mixing ratio.
+// The caller says whether it is saturated, by its own numbers: next to 273.15 a difference of two temperatures is rounded.
+inline Lcl lcl(const R &t0, const R &dew_given, bool saturated, const R &p0) {           // K, °C, Pa
+    Precision whole(BITS + (t0.finite() && t0 > R(1) ? mpfr_get_exp(t0.v) : 0));              // T₀ less the drop, for a T₀ of any size
+    R dew = saturated ? t0 - K().kelvin : dew_given;
     if (!(p0 > R(0)) || !p0.finite()) return {2, {}, {}, {}};
-    if (dew + K().kelvin >= t0) return {0, p0, t0, R(0)};
     if (dew <= -K().b) return {5, {}, {}, {}};
     R e0 = es(dew);
     if (e0 < R(SMALLEST)) return {-999, {}, {}, {}};
     if (e0 >= p0) return {2, {}, {}, {}};
+    if (saturated) return {0, p0, t0, R(0)};
     R w = K().eps * e0 / (p0 - e0), kappa = K().r / K().cp;
     auto gap = [&](const R &drop) {                                                      // of the dew point over the temperature, after a drop
         R p = p0 * pow((t0 - drop) / t0, R(1) / kappa);
@@ -38,7 +43,9 @@ inline Lcl lcl(const R &t0, const R &dew, const R &p0) {                        
         return K().b * x / (K().a - x) - (t0 - drop - K().kelvin);
     };
     R all = t0 - K().kelvin + K().b;
-    R d = root(gap, t0 - K().kelvin - dew, all * R(1 - 1e-9));
+    // From a hot start the level is next to the pole, for all that the drop shows of it: there its height over the pole is the unknown.
+    R d = t0 > R(1000) ? all - root([&](const R &over) { return -gap(all - over); }, R(1e-9), dew + K().b)
+                       : root(gap, t0 - K().kelvin - dew, all * R(1 - 1e-9));
     return {0, p0 * pow((t0 - d) / t0, R(1) / kappa), t0 - d, d * K().cp / K().g};
 }
 
@@ -86,7 +93,7 @@ inline R share_slope(const R &t, const R &p) {
 
 // Whether e_s/P passes 1 inside a step of h that ends below it on both sides: at its greatest, where its slope along the way turns from
 // positive to negative, found by bisection. Its greatest is flat, so 60 halvings place it to far more than the precision needs.
-inline bool peaks(const R &t, const R &p, const R &h, const R &end) {
+inline bool peaks(const R &t, const R &p, const R &h, const R &end, int columns) {
     R way(h.d() < 0 ? -1 : 1), q = es(t - K().kelvin) / p, r = es(end - K().kelvin) / (p * exp(h));
     if (t - K().kelvin <= -K().b || end - K().kelvin <= -K().b) return false;                  // no vapour at one end: it only grows, or falls
     if (!(way * share_slope(t, p) > R(0)) || !(way * share_slope(end, p * exp(h)) < R(0))) return false;
@@ -95,7 +102,7 @@ inline bool peaks(const R &t, const R &p, const R &h, const R &end) {
     double off;
     for (int i = 0; i < 60; i++) {
         x = (lo + hi) / R(2);
-        R here = p * exp(x), at = long_step(t, p, x, off).t;
+        R here = p * exp(x), at = long_step(t, p, x, off, columns).t;
         if (es(at - K().kelvin) >= here) return true;
         (way * share_slope(at, here) > R(0) ? lo : hi) = x;
     }
@@ -103,16 +110,25 @@ inline bool peaks(const R &t, const R &p, const R &h, const R &end) {
 }
 
 // The pseudo-adiabat from t0 at p0 over `change` in ln P, each long step to `good` of the temperature. False where the air comes to its
-// own saturation vapour pressure.
-inline bool moist(const R &t0, const R &p0, const R &change, Point &out, double good = 1e-30) {
+// own saturation vapour pressure. A lifted index of 1e-24 K asks for the temperature to 1e-43 of itself. 400 bits are more than that needs, and
+// hot air near its vapour pressure cancels some of them: where a step will not settle however short it is, there are twice as many.
+inline bool moist(const R &t0, const R &p0, const R &change, Point &out, double good = 1e-50, int columns = 20) {
+    Precision own(400);
     R t = t0, area(0), done(0), h = change.d() < 0 ? R(-0.125) : R(0.125);
+    int halved = 0;
     if (es(t - K().kelvin) >= p0) return false;
     while (abs(done) < abs(change)) {
         if (abs(h) >= abs(change - done)) h = change - done;
         double off;
-        Point next = long_step(t, p0 * exp(done), h, off);
-        if (!(off <= good)) { h = h / R(2); continue; }
-        if (peaks(t, p0 * exp(done), h, next.t)) return false;
+        Point next = long_step(t, p0 * exp(done), h, off, columns);
+        if (!(off <= good)) {
+            h = h / R(2);
+            if (++halved % 60 == 0) BITS *= 2;
+            if (halved == 300) throw std::runtime_error("truth: a pseudo-adiabat did not settle");
+            continue;
+        }
+        halved = 0;
+        if (peaks(t, p0 * exp(done), h, next.t, columns)) return false;
         done += h, t = next.t, area += next.area;
         if (es(t - K().kelvin) >= p0 * exp(done)) return false;
         if (off < good * 1e-4) h = h * R(1.5);

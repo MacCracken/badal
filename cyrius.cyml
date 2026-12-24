@@ -22,7 +22,8 @@ tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 
 # What two of the bundles stand on, resolved here only when a feature asks: lib/ holds both, so that the suites need no flag. A program that
-# uses such a bundle lists ushma or pravash itself. To move one: its tag here, then `cyrius deps --features thermo,fluids`.
+# uses such a bundle lists ushma or pravash itself, after badal: the first library that asks for hisab decides its version, and ushma 2.0.1
+# asks for 3.4.1, with which badal does not compile (docs/guides/migration-2.0.md has the manifest). To move one: its tag here, then `cyrius deps --features thermo,fluids`.
 [deps.ushma]
 git = "https://github.com/MacCracken/ushma.git"
 tag = "2.0.1"
@@ -46,6 +47,7 @@ modules = [
     "src/logging.cyr",
     "src/json.cyr",
     "src/td.cyr",
+    "src/wide.cyr",
     "src/atmosphere.cyr",
     "src/pressure.cyr",
     "src/moisture.cyr",
@@ -62,7 +64,7 @@ modules = [
 ]
 
 # A bundle each for heat, on ushma, and for fluids, on pravash: dist/badal-thermo.cyr and dist/badal-fluids.cyr. A program lists one
-# after dist/badal.cyr and the library it stands on. Neither compiles without the core, so `cyrius distlib --all` writes them and
+# after dist/badal.cyr among [deps.badal]'s modules, and the library it stands on after [deps.badal]. Neither compiles without the core, so `cyrius distlib --all` writes them and
 # exits 1; `cyrius distlib --check` passes.
 [lib.thermo]
 modules = ["src/thermal.cyr"]

@@ -1,0 +1,111 @@
+# flush.tcyr — the host's flush-to-zero mode, which a game or an audio program sets on its threads: a subnormal argument
+# or result counts as 0 there, and the answers on the golden rows, whose arguments and results are 0 or from 1e-270 to
+# 1e270, keep every bit (ADR 002). The mode is MXCSR's FTZ and DAZ on x86_64, and FPCR's FZ on aarch64.
+
+include "tests/functions.cyr"
+include "lib/assert.cyr"
+
+# Rounds to nearest, with every exception masked and subnormals flushed, or not.
+fn flush(on): i64 {
+    #ifdef CYRIUS_ARCH_AARCH64
+    if (on == 1) {
+        asm { 0x09; 0x20; 0xA0; 0xD2; 0x09; 0x44; 0x1B; 0xD5; }              # movz x9, #0x100, lsl 16; msr fpcr, x9
+    } else {
+        asm { 0x1F; 0x44; 0x1B; 0xD5; }                                      # msr fpcr, xzr
+    }
+    #else
+    if (on == 1) {
+        asm { 0x68; 0xC0; 0x9F; 0x00; 0x00; 0x0F; 0xAE; 0x14; 0x24; 0x58; }  # push 0x9FC0; ldmxcsr [rsp]; pop rax
+    } else {
+        asm { 0x68; 0x80; 0x1F; 0x00; 0x00; 0x0F; 0xAE; 0x14; 0x24; 0x58; }  # push 0x1F80; ldmxcsr [rsp]; pop rax
+    }
+    #endif
+    return 0;
+}
+
+# The least normal f64, halved: a subnormal, or 0 in the mode.
+var least = 0x0010000000000000;
+fn halved(): i64 {
+    var x: f64 = load64(&least);
+    var y: f64 = x * 0.5;
+    return load64(&y);
+}
+
+# The number that the 16 hex digits at p are.
+fn word(p): i64 {
+    var x = 0;
+    var i = 0;
+    while (i < 16) {
+        var c = load8(p + i);
+        if (c >= 97) { c = c - 39; }
+        x = x * 16 + (c - 48);
+        i = i + 1;
+    }
+    return x;
+}
+
+# Asks for the golden row at p in both modes: 1 when the code and every bit are the same. `after` is where the next row
+# starts.
+var after = 0;
+fn alike(p): i64 {
+    var args: i64[28];
+    var plain: i64[8];
+    var flushed: i64[8];
+    memset(&args, 0, 224);
+    memset(&plain, 0, 64);
+    memset(&flushed, 0, 64);
+    var name = p;
+    while (load8(p) != 9) { p = p + 1; }
+    store8(p, 0);
+    p = p + 1;
+    var i = 0;
+    while (load8(p + 16) == 32) {
+        args[i] = word(p);
+        i = i + 1;
+        p = p + 17;
+    }
+    args[i] = word(p);
+    p = p + 16;
+    while (load8(p) != 10) { p = p + 1; }
+    after = p + 1;
+    var k = find(name);
+    if (k < 0) { return 0; }
+    var code = answer(k, &args, &plain);
+    flush(1);
+    var again = answer(k, &args, &flushed);
+    flush(0);
+    if (code == again && memeq(&plain, &flushed, 64) == 1) { return 1; }
+    println(name);
+    return 0;
+}
+
+fn main(): i64 {
+    alloc_init();
+    add_all();
+    test_group("subnormals flushed");
+    assert(halved() != 0, "a subnormal is one at first");
+    flush(1);
+    var gone = halved();
+    flush(0);
+    assert_eq(gone, 0, "the mode is set");
+    assert(halved() != 0, "and set back");
+    var size = 0;
+    var text = file_read_whole("tests/golden/truth.tsv", &size);
+    assert(text != 0 && size > 0, "tests/golden/truth.tsv is there");
+    if (text == 0) { return assert_summary(); }
+    var rows = 0;
+    var same = 0;
+    var p = text;
+    while (p < text + size) {
+        same = same + alike(p);
+        rows = rows + 1;
+        p = after;
+    }
+    assert_gt(rows, 2000, "over 2,000 rows");
+    assert_eq(same, rows, "every golden row has the same bits in the mode");
+    return assert_summary();
+}
+
+var status = main();
+if (status > 255) { status = 255; }
+sys_exit_group(status);

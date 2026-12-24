@@ -19,8 +19,10 @@ cyrius build docs/examples/basic.cyr build/basic && ./build/basic
 | `bash scripts/oracle/truth.sh --targets elf,aarch64,pe` | every function against MPFR, and the same bits on each target | 1 min |
 | `bash scripts/oracle/truth.sh --wide 60` | the same with arguments from 1e-60 to 1e60 | 1 min |
 | `cyrius fuzz --poison=ab --bounds` | damaged JSON | 10 s |
-| `bash scripts/hygiene.sh` | format, lint, documentation, vet | 10 s |
-| `bash scripts/gates.sh` | all of that and the rest | 7 to 11 min |
+| `bash scripts/hygiene.sh` | format, lint, documentation, vet, `#must_use` | 10 s |
+| `bash scripts/gates.sh` | all of that and the rest | 5 to 11 min |
+
+After a change of the toolchain's pin, `bash scripts/toolchain.sh --pin` writes the new release's sum for CI.
 
 ## Layout
 

@@ -3,15 +3,20 @@
 # Below this a density or a Coriolis parameter is taken as none: 2^-52, 1.x's f64::EPSILON.
 const _BADAL_EPSILON = 0.0000000000000002220446049250313;
 
-# r = P e^(g h/(R T)). No pressure is none at any height, also where the exponential overflows.
+# r = P e^(g h/(R T)). No pressure is none at any height and an infinite one infinite, also where the exponential
+# overflows or comes to 0.
 fn _badal_hypsometric_td(r: *BadalTd, pressure_pa: f64, altitude_m: f64, temperature: *BadalTd): i64 {
-    if (pressure_pa == 0.0 && f64_is_finite(altitude_m) == 1 && temperature.h == temperature.h) {
+    if ((pressure_pa == 0.0 || f64_is_finite(pressure_pa) == 0) && f64_is_finite(altitude_m) == 1
+        && temperature.h == temperature.h) {
         return _badal_td_set(r, pressure_pa);
     }
     _badal_td_mul_d(r, &_BADAL_TD_G_OVER_R, altitude_m);
     _badal_td_div(r, r, temperature);
-    _badal_td_exp(r, r);
-    return _badal_td_mul_d(r, r, pressure_pa);
+    var half: BadalTd;                                   # e^x in two halves: near its end the last words are subnormal,
+    _badal_td_mul_d(&half, r, 0.5);                      # and a host that flushes them would lose the answer
+    _badal_td_exp(&half, &half);
+    _badal_td_mul_d(r, &half, pressure_pa);
+    return _badal_td_mul(r, r, &half);
 }
 
 # The pressure (Pa) at a height (m) over a level at `sea_level_pressure`, through air at one temperature (K): P₀ e^(-g
@@ -30,7 +35,9 @@ fn badal_barometric_pressure(altitude_m: f64, sea_level_pressure: f64, temperatu
 #must_use
 fn badal_pressure_gradient_force(dp_dx: f64, density: f64): f64 {
     if (f64_abs(density) < _BADAL_EPSILON) { return 0.0; }
-    return -dp_dx / density;
+    var force: f64 = -dp_dx / density;
+    if (force != force) { return F64_NAN; }              # processors differ in the sign of one
+    return force;
 }
 
 # The geostrophic wind's speed (m/s): |dP/dx|/(ρ|f|). 0 where ρ|f| is below 2^-52: near the equator there is no such
@@ -67,32 +74,30 @@ fn badal_geostrophic_wind(out: *HVec2d, pressure_gradient: *HVec2d, density: f64
 }
 
 # A station's pressure (Pa) reduced to sea level through a column at its mean temperature, that of the station and half
-# the standard gradient below it: P e^(g h/(R (T + 0.0065 h/2))). WMO-No. 8, without its humidity term. The station's
-# pressure as it is where that mean is at or below absolute zero.
+# the standard gradient below it: P e^(g h/(R (T + 0.0065 h/2))). WMO-No. 8, without its humidity term; WMO gives it for
+# stations below 750 m, and this takes any height. A NaN where that mean is at or below absolute zero.
 #must_use
 fn badal_sea_level_correction(station_pressure: f64, altitude_m: f64, temperature_k: f64): f64 {
     var t: BadalTd;
-    _badal_td_mul_d(&t, &_BADAL_TD_LAPSE_RATE, 0.5 * altitude_m);
-    _badal_td_add_d(&t, &t, temperature_k);
-    if (t.h <= 0.0) { return station_pressure; }
     var r: BadalTd;
+    _badal_td_prod_dd(&t, temperature_k, 0.9765625);     # 4000/4096 of the mean T + 13 h/4000, exact: a mean of 0 is 0
+    _badal_td_prod_dd(&r, altitude_m, 0.003173828125);
+    _badal_td_add(&t, &t, &r);
+    if (t.h <= 0.0) { return F64_NAN; }
+    _badal_td_div_d(&t, &t, 0.9765625);
     _badal_hypsometric_td(&r, station_pressure, altitude_m, &t);
     return _badal_td_round(&r);
 }
 
 # The altimeter setting, QNH (Pa): what an altimeter on the ground is set to so that it reads the field's elevation. It
-# is the standard pressure at the station's pressure altitude less the elevation. The temperature plays no part in it,
-# and is taken because 1.x took it.
+# is the standard pressure at the station's pressure altitude less the elevation: 0 for a station pressure of 0, whose
+# altitude is infinite, and a NaN below that. The temperature plays no part in it, and is taken because 1.x took it.
 #must_use
 fn badal_altimeter_setting(station_pressure: f64, field_elevation_m: f64, temperature_k: f64): f64 {
     var h: BadalTd;
     var r: BadalTd;
-    _badal_td_set(&h, 0.0);
-    if (station_pressure != station_pressure) { return station_pressure; }
-    if (station_pressure > 0.0) {
-        _badal_td_set(&r, station_pressure);
-        _badal_isa_altitude_td(&h, &r, _BADAL_ISA_PRESSURE, _BADAL_ISA_INVERSE);
-    }
+    _badal_td_set(&r, station_pressure);
+    _badal_isa_altitude_td(&h, &r, _BADAL_ISA_PRESSURE, _BADAL_ISA_INVERSE);
     _badal_td_add_d(&h, &h, -field_elevation_m);
     _badal_isa_pressure_td(&r, &h);
     return _badal_td_round(&r);

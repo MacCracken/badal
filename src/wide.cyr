@@ -1,0 +1,465 @@
+# wide.cyr — numbers of 320 bits and more, for the few sums that are past a triple-double.
+#
+# A BadalTd keeps some 150 bits, and a sum whose terms nearly cancel can lose so many of them that too few are left for
+# an f64 (ADR 002): two f64s and an irrational number can agree in 106 bits, and three f64s on either side in all of
+# their 159. Such a sum, once _badal_wide_lost says that 80 bits are gone, is worked again here from the arguments: with
+# as many words as it should need and, if _badal_wide_sure still finds too few good bits left, with _BADAL_WIDE_LAST.
+# What that width gives is taken as it is. Its 2,560 bits hold any difference of two f64s times a third, whose bits lie
+# between 2^1024 and 2^-1074, so a sum of such products that is 0 comes out as 0. They are also what the sine and the
+# cosine of any f64 angle need, whose whole turns can take up 1,024 bits.
+#
+# A wide number is words in memory: its exponent e, its sign s and its significand of `n` words, the highest first,
+# with the top bit set: (-1)^s * 0.w * 2^e. All are finite. The caller keeps an i64 array of _BADAL_WIDE_SLOTS for
+# each, and a result may be written over an operand. What does not fit is dropped. The arithmetic is that of 64-bit
+# integers and the high word of their product, so it gives the same bits on every target.
+#
+# No loop runs on: an angle's turns come off in 40 passes at the most, and a series has 7 to 20 terms a word. On x86_64
+# the sine and the cosine of a turn take 0.3 ms with the words that a day's need, 19 ms for the greatest latitude and
+# time, and 23 ms at the last width; a sum takes 1 to 3 µs, and 12 to 30 at the last width. A call works out a turn at
+# most twice, and a sum at most twice for each number that it returns.
+#
+# The number, its normal form, its sum, its products and the test for a width are those of vanaspati's src/wide.cyr, by
+# the same author.
+
+const _BADAL_WIDE_FIRST = 5;                             # words that hold a product of a few f64s
+const _BADAL_WIDE_LAST = 40;                             # words of the last width
+const _BADAL_WIDE_SLOTS = 42;
+const _BADAL_WIDE_ZERO = 0 - 1000000000;                 # the exponent of 0
+
+# 2^-80: the part of its terms at which a sum of triple-doubles is given up. Above it some 60 good bits are left.
+const _BADAL_WIDE_PART = 0.00000000000000000000000082718061255302767;
+
+# 1 when a sum of triple-doubles is so small beside a term, both by their leading words, that it is to be worked again.
+#must_use
+fn _badal_wide_lost(sum: f64, term: f64): i64 {
+    return f64_abs(sum) < f64_abs(term) * _BADAL_WIDE_PART;
+}
+
+# Whether the wide sum at p has 150 good bits, when the largest of its terms has the exponent `top` and is good to all
+# but the last 10 of its 64 n; or there is no greater width to try.
+#must_use
+fn _badal_wide_sure(p, top, n): i64 {
+    return n == _BADAL_WIDE_LAST || load64(p) > top - 64 * n + 160;
+}
+
+# ── making and reading ──────────────────────────────────────────────────────────────────────────────────────────────
+
+# 1 when a is below b, both unsigned words.
+#must_use
+fn _badal_wide_below(a, b): i64 {
+    return (a ^ 0x8000000000000000) < (b ^ 0x8000000000000000);
+}
+
+# (-1)^s * 0.t * 2^e in r, for the `m` words at t, the highest first, whose leading ones may be 0. Bits past n words are
+# dropped.
+fn _badal_wide_normal(r, n, t, m, e, s): i64 {
+    var i = 0;
+    while (i < m && load64(t + 8 * i) == 0) { i = i + 1; }
+    if (i == m) {
+        memset(r, 0, 8 * (n + 2));
+        store64(r, _BADAL_WIDE_ZERO);
+        return 0;
+    }
+    var d = 0;                                           # the zero bits above the highest one
+    var step = 32;
+    while (step > 0) {
+        if (((load64(t + 8 * i) << d) >> (64 - step)) == 0) { d = d + step; }
+        step = step / 2;
+    }
+    store64(r, e - 64 * i - d);
+    store64(r + 8, s);
+    var k = 0;
+    while (k < n) {
+        var word = 0;
+        if (i + k < m) { word = load64(t + 8 * (i + k)) << d; }
+        if (d > 0 && i + k + 1 < m) { word = word | (load64(t + 8 * (i + k + 1)) >> (64 - d)); }
+        store64(r + 16 + 8 * k, word);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# The finite x in r, exactly.
+fn _badal_wide_of(r, n, x: f64): i64 {
+    var bits = load64(&x);
+    var e = (bits >> 52) & 0x7FF;
+    var m = bits & 0xFFFFFFFFFFFFF;
+    if (e == 0) { e = 1; } else { m = m | 0x10000000000000; }
+    return _badal_wide_normal(r, n, &m, 1, e - 1011, bits >> 63);
+}
+
+# p 2^k for a p of 53 bits, rounded once where that is a subnormal.
+#must_use
+fn _badal_wide_piece(p, k): f64 {
+    if (p == 0 || k < -1200) { return 0.0; }
+    if (k > 1000) { return F64_POS_INF; }
+    if (k < -1000) { return f64_from(p) * _gcr_cr_pow2(k + 200) * _gcr_cr_pow2(-200); }
+    return f64_from(p) * _gcr_cr_pow2(k);
+}
+
+# r = the first 159 bits of the wide number at p, times 2^-down.
+fn _badal_wide_td(r: *BadalTd, p, down): i64 {
+    var e = load64(p) - down;
+    var a = load64(p + 16);
+    var b = load64(p + 24);
+    var h: f64 = _badal_wide_piece(a >> 11, e - 53);
+    var m: f64 = _badal_wide_piece(((a & 0x7FF) << 42) | (b >> 22), e - 106);
+    var l: f64 = _badal_wide_piece(((b & 0x3FFFFF) << 31) | (load64(p + 32) >> 33), e - 159);
+    _badal_td_keep(r, h, m, l, h);
+    if (load64(p + 8) == 1) { _badal_td_neg(r, r); }
+    return 0;
+}
+
+# r = a / b for the wide numbers a and b, each of which may be of a size that no f64 has.
+fn _badal_wide_ratio(r: *BadalTd, a, b): i64 {
+    var d: BadalTd;
+    _badal_wide_td(&d, b, load64(b));
+    _badal_wide_td(r, a, load64(b));
+    return _badal_td_div(r, r, &d);
+}
+
+# ── arithmetic ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# -1, 0 or 1 as |a| is below, at or above |b|.
+#must_use
+fn _badal_wide_cmp(n, a, b): i64 {
+    if (load64(a) != load64(b)) {
+        if (load64(a) < load64(b)) { return -1; }
+        return 1;
+    }
+    var k = 2;
+    while (k < n + 2) {
+        var x = load64(a + 8 * k);
+        var y = load64(b + 8 * k);
+        if (x != y) {
+            if (_badal_wide_below(x, y) == 1) { return -1; }
+            return 1;
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+# a + b in r, or a - b when `less` is 1.
+fn _badal_wide_add(r, n, a, b, less): i64 {
+    var big = a;
+    var small = b;
+    var s = load64(a + 8);
+    var other = load64(b + 8) ^ less;
+    if (_badal_wide_cmp(n, a, b) < 0) {
+        big = b;
+        small = a;
+        var was = s;
+        s = other;
+        other = was;
+    }
+    # The larger has a word above it for a carry and one below it for what the smaller, moved down, has there.
+    var t: i64[_BADAL_WIDE_SLOTS];
+    var d = load64(big) - load64(small);
+    var away = d / 64;
+    d = d - 64 * away;
+    var up = 0;                                          # the carry, or the borrow
+    var k = n + 1;
+    while (k >= 0) {
+        var x = 0;
+        if (k > 0 && k <= n) { x = load64(big + 8 + 8 * k); }
+        var from = k - 1 - away;                         # the smaller's word that lies here
+        var y = 0;
+        if (from >= 0 && from < n) { y = load64(small + 16 + 8 * from) >> d; }
+        if (d > 0 && from >= 1 && from <= n) { y = y | (load64(small + 8 + 8 * from) << (64 - d)); }
+        var sum = 0;
+        var out = 0;
+        if (s == other) {
+            sum = x + y;
+            out = _badal_wide_below(sum, y);
+            sum = sum + up;
+            out = out + _badal_wide_below(sum, up);
+        } else {
+            sum = x - y;
+            out = _badal_wide_below(x, y) + _badal_wide_below(sum, up);
+            sum = sum - up;
+        }
+        up = out;
+        t[k] = sum;
+        k = k - 1;
+    }
+    return _badal_wide_normal(r, n, &t, n + 2, load64(big) + 64, s);
+}
+
+# a b in r. A word of a that is 0 costs nothing, so the one with few words, as an f64 has, comes first.
+fn _badal_wide_mul(r, n, a, b): i64 {
+    var t: i64[2 * _BADAL_WIDE_LAST];
+    memset(&t, 0, 16 * n);
+    var i = n - 1;
+    while (i >= 0) {
+        var x = load64(a + 16 + 8 * i);
+        var carry = 0;
+        var k = n - 1;
+        while (k >= 0 && x != 0) {
+            var y = load64(b + 16 + 8 * k);
+            var low = x * y + carry;
+            carry = mulh64(x, y) + _badal_wide_below(low, carry);
+            var now = t[i + k + 1] + low;
+            carry = carry + _badal_wide_below(now, low);
+            t[i + k + 1] = now;
+            k = k - 1;
+        }
+        t[i] = carry;
+        i = i - 1;
+    }
+    return _badal_wide_normal(r, n, &t, 2 * n, load64(a) + load64(b), load64(a + 8) ^ load64(b + 8));
+}
+
+# a p / q in r, for whole p from 0 and q from 1 up to 2^31.
+fn _badal_wide_times(r, n, a, p, q): i64 {
+    var t: i64[_BADAL_WIDE_SLOTS];
+    # The product, exact in n + 1 words, and one more word of the quotient.
+    t[n + 1] = 0;
+    var carry = 0;
+    var k = n - 1;
+    while (k >= 0) {
+        var x = load64(a + 16 + 8 * k);
+        var low = x * p + carry;
+        carry = mulh64(x, p) + _badal_wide_below(low, carry);
+        t[k + 1] = low;
+        k = k - 1;
+    }
+    t[0] = carry;
+    var rem = 0;
+    k = 0;
+    while (k < n + 2 && q > 1) {
+        var word = t[k];
+        var y = (rem << 32) | (word >> 32);
+        var high = y / q;
+        y = ((y - high * q) << 32) | (word & 0xFFFFFFFF);
+        var low = y / q;
+        rem = y - low * q;
+        t[k] = (high << 32) | low;
+        k = k + 1;
+    }
+    return _badal_wide_normal(r, n, &t, n + 2, load64(a) + 64, load64(a + 8));
+}
+
+# ── angles ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The arc tangent of 1/q in r, by `terms` terms of its series 1/q (1 - 1/(3 q²) + 1/(5 q⁴) - …).
+fn _badal_wide_arc(r, n, q, terms): i64 {
+    var one: i64[_BADAL_WIDE_SLOTS];
+    var term: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_of(&one, n, 1.0);
+    _badal_wide_of(r, n, 0.0);
+    var k = terms;
+    while (k >= 0) {
+        _badal_wide_times(r, n, r, 1, q * q);
+        _badal_wide_times(&term, n, &one, 1, 2 * k + 1);
+        _badal_wide_add(r, n, &term, r, 1);
+        k = k - 1;
+    }
+    return _badal_wide_times(r, n, r, 1, q);
+}
+
+# π/2 in r: 8 atan(1/5) - 2 atan(1/239), Machin's (1706). A term settles 4.6 and 15.8 bits.
+fn _badal_wide_quarter(r, n): i64 {
+    var small: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_arc(r, n, 5, 14 * n);
+    _badal_wide_arc(&small, n, 239, 5 * n);
+    _badal_wide_times(r, n, r, 8, 1);
+    _badal_wide_times(&small, n, &small, 2, 1);
+    return _badal_wide_add(r, n, r, &small, 1);
+}
+
+# s = sin a and c = cos a, for the π/2 at `quarter`: both to some 2^-(64 n - 10) of the angle, or of the sine where that
+# is less. s and c are not a.
+fn _badal_wide_sincos(s, c, n, a, quarter): i64 {
+    var y: i64[_BADAL_WIDE_SLOTS];
+    var term: i64[_BADAL_WIDE_SLOTS];
+    memcpy(&y, a, 8 * (n + 2));
+    # The quarter turns come off by some 28 bits of their number at a time, until the nearest number is 0. `by` is a
+    # little more than π/2's, so q is never above that number, and y does not swing about π/4.
+    var turns = 0;
+    var by = (load64(quarter + 16) >> 32) + 1;
+    var q = 1;
+    while (q > 0) {
+        var d = y[0] - load64(quarter);
+        var up = 0;
+        q = (y[2] >> 4) / by;                            # |y|/(π/2) is q 2^(d - 28) or a little more
+        if (d < -1) { q = 0; } elif (d < 28) { q = (q + (1 << (27 - d))) >> (28 - d); } else { up = d - 28; }
+        if (q > 0) {
+            if (up < 2) { turns = turns + (1 - 2 * y[1]) * (q << up); }
+            _badal_wide_times(&term, n, quarter, q, 1);
+            term[0] = term[0] + up;
+            term[1] = y[1];
+            _badal_wide_add(&y, n, &y, &term, 1);
+        }
+    }
+    # Taylor's series, both at once.
+    var sine: i64[_BADAL_WIDE_SLOTS];
+    var cosine: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_of(&sine, n, 0.0);
+    _badal_wide_of(&cosine, n, 1.0);
+    _badal_wide_of(&term, n, 1.0);
+    var k = 1;
+    while (term[0] != _BADAL_WIDE_ZERO && term[0] + 64 * n >= sine[0]) {
+        _badal_wide_mul(&term, n, &y, &term);
+        _badal_wide_times(&term, n, &term, 1, k);
+        var less = (k >> 1) & 1;
+        if ((k & 1) == 1) {
+            _badal_wide_add(&sine, n, &sine, &term, less);
+        } else {
+            _badal_wide_add(&cosine, n, &cosine, &term, less);
+        }
+        k = k + 1;
+    }
+    turns = turns & 3;
+    var from_s = &sine;
+    var from_c = &cosine;
+    if ((turns & 1) == 1) {
+        from_s = &cosine;
+        from_c = &sine;
+    }
+    memcpy(s, from_s, 8 * (n + 2));
+    memcpy(c, from_c, 8 * (n + 2));
+    if (turns >= 2) { store64(s + 8, load64(s + 8) ^ 1); }
+    if (turns == 1 || turns == 2) { store64(c + 8, load64(c + 8) ^ 1); }
+    return 0;
+}
+
+# The exponent of the finite x: |x| < 2^e.
+#must_use
+fn _badal_wide_exponent(x: f64): i64 {
+    return ((load64(&x) >> 52) & 0x7FF) - 1022;
+}
+
+# ── the sums ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The angle 2Ω sin φ dt by which the Coriolis force turns a wind. The caller sets the latitude φ (rad) and the time (s),
+# both finite, `words` to 0, and `s` and `c` to room for a wide number each.
+struct BadalWideTurn {
+    latitude_rad: f64;
+    dt: f64;
+    angle: f64;                                          # its size (rad), where that measures the error of its sine
+    words: i64;                                          # how many words its sine and cosine have, or 0 for none yet
+    loose: i64;                                          # they are good to some 2^-(64 words - 10) of 2^loose
+    s: i64;
+    c: i64;
+}
+
+# Works out the sine and the cosine of a turn, to `n` words, or for an n of 0 to as many as give some 270 good bits.
+fn _badal_wide_turn(turn: *BadalWideTurn, n): i64 {
+    if (n == 0) {
+        var bits = 64 * _BADAL_WIDE_FIRST + 63;
+        var e = _badal_wide_exponent(turn.latitude_rad);
+        if (e > 0) { bits = bits + e; }
+        e = _badal_wide_exponent(turn.dt);
+        if (e > 0) { bits = bits + e; }
+        n = bits / 64;
+    }
+    var quarter: i64[_BADAL_WIDE_SLOTS];
+    var a: i64[_BADAL_WIDE_SLOTS];
+    var x: i64[_BADAL_WIDE_SLOTS];
+    _badal_wide_quarter(&quarter, n);
+    _badal_wide_of(&x, n, turn.latitude_rad);
+    _badal_wide_sincos(&a, turn.c, n, &x, &quarter);
+    var loose = 0;                                       # what sin φ lost to the turns in φ
+    if (x[0] > 0) { loose = x[0] - a[0]; }
+    _badal_wide_of(&x, n, turn.dt);
+    _badal_wide_mul(&a, n, &x, &a);
+    # Ω is a whole number of 1e-11 rad/s.
+    var omega = f64_to(f64_round(BADAL_EARTH_ANGULAR_VELOCITY * 100000000000.0));
+    _badal_wide_times(&a, n, &a, 2 * omega, 100000);
+    _badal_wide_times(&a, n, &a, 1, 1000000);
+    _badal_wide_sincos(turn.s, turn.c, n, &a, &quarter);
+    turn.words = n;
+    turn.loose = a[0] + loose;
+    return 0;
+}
+
+# r = x cos + y sin of a turn, or x cos - y sin when `less` is 1, for finite x and y.
+fn _badal_wide_turned(r: *BadalTd, turn: *BadalWideTurn, x: f64, y: f64, less): i64 {
+    var a: i64[_BADAL_WIDE_SLOTS];
+    var b: i64[_BADAL_WIDE_SLOTS];
+    if (turn.words == 0) { _badal_wide_turn(turn, 0); }
+    while (1 == 1) {
+        var n = turn.words;
+        _badal_wide_of(&a, n, x);
+        _badal_wide_of(&b, n, y);
+        var top = turn.loose + load64(turn.s) + a[0];
+        if (turn.loose + load64(turn.c) + b[0] > top) { top = turn.loose + load64(turn.c) + b[0]; }
+        _badal_wide_mul(&a, n, &a, turn.c);
+        _badal_wide_mul(&b, n, &b, turn.s);
+        if (a[0] > top) { top = a[0]; }
+        if (b[0] > top) { top = b[0]; }
+        _badal_wide_add(&a, n, &a, &b, less);
+        if (_badal_wide_sure(&a, top, n) == 1) { return _badal_wide_td(r, &a, 0); }
+        _badal_wide_turn(turn, _BADAL_WIDE_LAST);
+    }
+    return 0;
+}
+
+# r = v + (P before - P after) dt/(2 ρ dx), a wind that the pressure's push nearly undoes: the one quotient (2 ρ dx v +
+# dt (P before - P after))/(2 ρ dx), whose terms are products of f64s and exact.
+fn _badal_wide_push(r: *BadalTd, v: f64, before: f64, after: f64, density: f64, dx: f64, dt: f64): i64 {
+    var x: i64[_BADAL_WIDE_SLOTS];
+    var y: i64[_BADAL_WIDE_SLOTS];
+    var below: i64[_BADAL_WIDE_SLOTS];
+    var sum: i64[_BADAL_WIDE_SLOTS];
+    var n = _BADAL_WIDE_FIRST;
+    while (1 == 1) {
+        _badal_wide_of(&x, n, density);
+        _badal_wide_of(&y, n, dx);
+        _badal_wide_mul(&below, n, &x, &y);
+        below[0] = below[0] + 1;                         # 2 ρ dx
+        _badal_wide_of(&x, n, v);
+        _badal_wide_mul(&sum, n, &x, &below);
+        var top = sum[0];
+        _badal_wide_of(&x, n, before);
+        _badal_wide_of(&y, n, after);
+        _badal_wide_add(&y, n, &x, &y, 1);
+        _badal_wide_of(&x, n, dt);
+        _badal_wide_mul(&y, n, &x, &y);
+        _badal_wide_add(&sum, n, &sum, &y, 0);
+        if (_badal_wide_sure(&sum, top, n) == 1) { return _badal_wide_ratio(r, &sum, &below); }
+        n = _BADAL_WIDE_LAST;
+    }
+    return 0;
+}
+
+# r = the part of the wind's term in the fraction of badal_penman_monteith_et0 that the radiation's leaves, 1 + 0.408 Δ
+# (Rn - G)/(γ 900/(T + 273) u₂ (es - ea)), where the two nearly cancel. es is a factor of both. Without it and times 1e7
+# x² z, with x = 100 (t + b) = 100 T - 2965 and z = 100 (t + 273) = 100 T - 15 for T in K, they are 408 a b 1e8 (Rn - G)
+# z and 5985 P u₂ (100 - rh) x²: products of f64s and whole numbers, and exact.
+fn _badal_wide_drying(r: *BadalTd, temperature_k: f64, pressure_pa: f64, humidity_percent: f64, radiation: f64,
+  ground: f64, wind: f64): i64 {
+    var a: i64[_BADAL_WIDE_SLOTS];
+    var b: i64[_BADAL_WIDE_SLOTS];
+    var x: i64[_BADAL_WIDE_SLOTS];
+    var y: i64[_BADAL_WIDE_SLOTS];
+    var n = _BADAL_WIDE_FIRST;
+    while (1 == 1) {
+        _badal_wide_of(&x, n, temperature_k);
+        _badal_wide_times(&x, n, &x, 100, 1);
+        _badal_wide_of(&y, n, 15.0);
+        _badal_wide_add(&b, n, &x, &y, 1);
+        _badal_wide_of(&y, n, 2965.0);
+        _badal_wide_add(&x, n, &x, &y, 1);
+        _badal_wide_of(&a, n, radiation);
+        _badal_wide_of(&y, n, ground);
+        _badal_wide_add(&a, n, &a, &y, 1);
+        _badal_wide_mul(&a, n, &a, &b);
+        _badal_wide_times(&a, n, &a, 408 * 1767 * 2435 * 100000, 1);
+        _badal_wide_mul(&b, n, &x, &x);
+        _badal_wide_of(&x, n, 100.0);
+        _badal_wide_of(&y, n, humidity_percent);
+        _badal_wide_add(&x, n, &x, &y, 1);
+        _badal_wide_mul(&b, n, &x, &b);
+        _badal_wide_of(&y, n, pressure_pa);
+        _badal_wide_mul(&b, n, &y, &b);
+        _badal_wide_of(&y, n, wind);
+        _badal_wide_mul(&b, n, &y, &b);
+        _badal_wide_times(&b, n, &b, 5985, 1);
+        _badal_wide_add(&a, n, &a, &b, 0);
+        if (_badal_wide_sure(&a, b[0], n) == 1) { return _badal_wide_ratio(r, &a, &b); }
+        n = _BADAL_WIDE_LAST;
+    }
+    return 0;
+}

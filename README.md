@@ -4,7 +4,7 @@
 
 Complete meteorology library in [Cyrius](https://github.com/MacCracken/cyrius): ISA atmosphere, pressure systems, moisture/humidity, cloud classification, wind dynamics, atmospheric stability, precipitation, radiation budget, mesoscale phenomena, severe weather indices, and integration with [pravash](https://github.com/MacCracken/pravash) (fluid dynamics) and [ushma](https://github.com/MacCracken/ushma) (thermodynamics). Built on [hisab](https://github.com/MacCracken/hisab) for math.
 
-**Every number is within 1 ulp of the exact value of its formula, and has the same bits on every target.** The limit is one for all functions and has no exceptions ([ADR 002](docs/adr/002-one-error-limit.md)). It is checked against 500-bit arithmetic on x86_64, aarch64 and Windows. The limit is about arithmetic: a model documented as simplified is computed to 1 ulp and is as simplified as it was.
+**Every number is within 1 ulp of the exact value of its formula, and has the same bits on every target.** The limit is one for all functions. It holds where the arguments, the result and every quantity on the way are 0 or between 1e-270 and 1e270, on a thread that rounds to nearest, as threads do by default; [ADR 002](docs/adr/002-one-error-limit.md) says it in full, with the one difference that it leaves out, a lifted index closer to 0 than 1e-24 K. It is checked against 500-bit arithmetic on x86_64, aarch64 and Windows. The limit is about arithmetic: a model documented as simplified is computed to 1 ulp and is as simplified as it was.
 
 ## Features
 
@@ -19,12 +19,12 @@ Complete meteorology library in [Cyrius](https://github.com/MacCracken/cyrius): 
 | `precipitation` | `badal` | Rain rate, 7 precip types, WMO intensity, snow SLR, freezing level |
 | `radiation` | `badal` | Solar geometry, irradiance, FAO-56 R_a, daily clear-sky insolation, longwave, net radiation, DTR, day length |
 | `mesoscale` | `badal` | Sea/land breeze, katabatic/anabatic, valley wind, UHI, canyon |
-| `severe` | `badal` | SCP, STP (SPC), DCP (Evans & Doswell), BRN, EHI, threat level |
+| `severe` | `badal` | SCP, STP, DCP (SPC), BRN, EHI, threat level |
 | `bridge` | `badal` | Primitive values for pavan, goonj, prakash and vanaspati |
 | `soorat` | `badal` | Render-ready cloud, wind, precipitation and ISA cross-section grids; seeded cloud-cover and turbulence fields |
-| `thermal` | `badal-thermo` | Ushma coupling: surface energy balance, FAO-56 ET₀, heat fluxes |
-| `coupling` | `badal-fluids` | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), flood modeling |
-| `logging` | `-D BADAL_LOGGING` | Warnings through sakshi, at the level of `BADAL_LOG` |
+| `thermal` | `badal-thermo` | Surface energy balance, FAO-56 ET₀, heat fluxes, with ushma's materials ([manifest](docs/guides/migration-2.0.md#with-heat-or-fluids)) |
+| `coupling` | `badal-fluids` | Pravash coupling: buoyant convection (vertical slice), Coriolis/PGF forcing (horizontal plane), flood modeling ([manifest](docs/guides/migration-2.0.md#with-heat-or-fluids)) |
+| `logging` | `badal` | Warnings through sakshi, at the level of `BADAL_LOG`. It takes three things: `-D BADAL_LOGGING`, `sakshi` in your stdlib list, and one call of `badal_log_init()` |
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.0.0"
+tag = "2.0.1"
 modules = ["dist/badal.cyr"]
 ```
 
@@ -63,7 +63,7 @@ sys_exit_group(status);
 
 ```sh
 cyrius deps                    # fills lib/
-cyrius test                    # 13 suites, 1,045 assertions
+cyrius test                    # 16 suites, 1,705 assertions
 cyrius bench                   # the crate's 54 benches
 bash scripts/gates.sh          # everything: the truth on three targets, the suites on five builds, fuzzing; needs g++, MPFR, qemu and wine
 ```
@@ -75,7 +75,8 @@ Cyrius 6.7.24, pinned in `cyrius.cyml`.
 - [Mathematical reference](docs/architecture/math.md): every formula, coefficient and source
 - [Where 1.1.1 and the exact values differ](docs/development/conflicts.md), with both values
 - [What it costs](docs/benchmarks-rust-v-cyrius.md): the crate's times and these
-- [Architecture](docs/architecture/overview.md), [decisions](docs/adr/README.md), [roadmap](docs/development/roadmap.md)
+- [Architecture](docs/architecture/overview.md), [decisions](docs/adr/README.md), [state](docs/development/state.md), [roadmap](docs/development/roadmap.md)
+- [Audit of 2.0.0](docs/audit/2026-12-23-audit.md): what was found and repaired
 
 ## Consumers
 
@@ -86,4 +87,4 @@ Cyrius 6.7.24, pinned in `cyrius.cyml`.
 
 ## License
 
-GPL-3.0-only — see [LICENSE](LICENSE).
+GPL-3.0-only: version 3 of the GNU General Public License and no other. Its text is in [LICENSE](LICENSE).

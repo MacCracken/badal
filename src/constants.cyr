@@ -23,7 +23,7 @@ const BADAL_EARTH_RADIUS = 6356766.0;
 const BADAL_MAGNUS_A = 17.67;
 # Its offset (°C). Bolton (1980), eq. 10.
 const BADAL_MAGNUS_B = 243.5;
-# Its value at 0 °C (Pa). Bolton (1980), eq. 10.
+# The saturation vapour pressure at 0 °C (Pa). Bolton (1980), eq. 10.
 const BADAL_E_S0 = 611.2;
 # The latent heat of vaporization at 0 °C (J/kg). Bolton (1980), eq. 2.
 const BADAL_LATENT_HEAT_0C = 2501000.0;
@@ -102,7 +102,7 @@ var _BADAL_TD_MOIST_ADIABATIC_LAPSE: f64[3] = {
     0x3F789374BC6A7EFA, 0xBC026E978D4FDF3B, 0xB8A916872B020C4A,    # 0.006
 };
 
-# Its value at 0 °C (Pa). Bolton (1980), eq. 10.
+# The saturation vapour pressure at 0 °C (Pa). Bolton (1980), eq. 10.
 var _BADAL_TD_E_S0: f64[3] = {
     0x408319999999999A, 0xBD2999999999999A, 0x39C999999999999A,    # 611.2
 };

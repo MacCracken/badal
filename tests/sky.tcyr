@@ -20,6 +20,10 @@ fn sun() {
     near(badal_solar_zenith_angle(0.0, 0.0, 0.0), 0.0, 0.01, "overhead at the equator's equinox");
     less(HALF_PI, badal_solar_zenith_angle(0.0, 0.0, 3.141592653589793), "below the horizon at midnight");
     less(badal_solar_zenith_angle(rad(65.0), rad(23.44), 0.0), rad(50.0), "65° N at a summer's noon");
+    var least: f64 = _gcr_cr_pow2(-600);
+    same(badal_solar_zenith_angle(0.0, 0.0, least), least, "an angle whose square is below every f64");
+    same(badal_solar_zenith_angle(least, 0.0, 0.0), least, "... and by the latitude");
+    same(badal_solar_declination(0x7FFFFFFFFFFFFFFF), badal_solar_declination(292), "the last i64 is a day, too");
 }
 
 # rust src/radiation.rs: clear_sky_irradiance_noon, clear_sky_irradiance_below_horizon, clear_sky_irradiance_at_angle
@@ -40,8 +44,13 @@ fn radiation() {
     same(badal_longwave_emission(1.0, 0.0), 0.0, "... at 0 K nothing");
     inside(badal_atmospheric_longwave(BADAL_ATMOSPHERIC_EMISSIVITY, 288.15), 250.0, 350.0, "what the air sends down");
     same(badal_atmospheric_longwave(0.75, 0.0), 0.0, "... at 0 K nothing");
+    same(badal_atmospheric_longwave(0.75, 280.0), badal_longwave_emission(0.75, 280.0), "... as a surface does");
     near(badal_net_radiation(800.0, 0.2, 300.0, 390.0), 550.0, 1.0, "a day's net radiation");
     less(badal_net_radiation(0.0, 0.3, 280.0, 350.0), 0.0, "a night's");
+    var inf: f64 = F64_POS_INF;
+    same(badal_net_radiation(inf, 0.3, 0.0, 0.0), inf, "an infinite light warms without end");
+    same(badal_net_radiation(800.0, inf, 300.0, 400.0), -inf, "... and an infinite albedo cools");
+    is_nan(badal_net_radiation(inf, 1.0, 0.0, 0.0), "... a white surface: inf × 0");
 }
 
 # rust src/radiation.rs: diurnal_range_clear_sky, diurnal_range_clouds_damp, diurnal_range_negative_radiation
@@ -55,6 +64,9 @@ fn warmth() {
     near(badal_equilibrium_temperature(BADAL_SOLAR_CONSTANT, BADAL_EARTH_ALBEDO), 255.0, 3.0, "the Earth's 255 K");
     less(255.0, badal_equilibrium_temperature(BADAL_SOLAR_CONSTANT, 0.0), "warmer were it black");
     same(badal_equilibrium_temperature(BADAL_SOLAR_CONSTANT, 1.0), 0.0, "0 K were it white");
+    same(badal_equilibrium_temperature(-1361.0, 2.0), 0.0, "0 K without light, whatever the albedo");
+    same(badal_equilibrium_temperature(0.0, F64_POS_INF), 0.0, "... an infinite one, too");
+    is_nan(badal_equilibrium_temperature(F64_NAN, 2.0), "... and a NaN for a light that is one");
 }
 
 # A latitude (°), and a day of the year.
@@ -85,6 +97,13 @@ fn insolation() {
     near(badal_air_mass(0.0), 1.0, 0.001, "one air mass overhead");
     near(badal_air_mass(rad(60.0)), 2.0, 0.01, "two at 60°");
     near(badal_air_mass(rad(90.0)), 37.9, 0.2, "38 at the horizon");
+    same(badal_air_mass(5.0), badal_air_mass(1.6), "a sun below it is held to it");
+    near(badal_air_mass(5.0), 37.9, 0.2, "... however far");
+    same(badal_air_mass(-1.5), badal_air_mass(1.5), "the zenith's other side");
+    is_nan(badal_extraterrestrial_radiation_daily(2.0, 1), "no day past a pole");
+    is_nan(badal_clear_sky_insolation_daily(2.0, 172, 1.0), "... under a clear sky");
+    is_nan(badal_clear_sky_insolation_daily(2.0, 172, 0.75), "... or a hazy one");
+    less(45.0, badal_extraterrestrial_radiation_daily(HALF_PI, 172), "and one at it");
 }
 
 # rust src/radiation.rs: day_length_equinox, day_length_summer_high_latitude, day_length_midnight_sun
@@ -100,6 +119,12 @@ fn days() {
     near(down, 18.0, 0.1, "... and sets at 18");
     var rise, set = badal_sunrise_sunset(rad(40.0), rad(10.0));
     near(rise + set, 24.0, 0.01, "as long before noon as after it");
+    is_nan(badal_day_length(2.0, 0.4), "no day at a latitude past a pole");
+    is_nan(badal_day_length(0.4, -2.0), "... nor of a sun past one");
+    var none, never = badal_sunrise_sunset(2.0, 0.4);
+    is_nan(none, "... nor a sunrise");
+    is_nan(never, "... nor a sunset");
+    same(badal_day_length(HALF_PI, 0.4), 24.0, "the pole itself has one");
 }
 
 # rust src/mesoscale.rs: sea_breeze_land_warmer, land_breeze_sea_warmer, no_breeze_equal_temps
@@ -116,6 +141,9 @@ fn breezes() {
     less(badal_sea_land_breeze(295.0, 293.0, 1000.0), badal_sea_land_breeze(303.0, 293.0, 1000.0),
       "more for more contrast");
     same(badal_sea_land_breeze(303.0, 293.0, 0.0), 0.0, "none without depth");
+    var nan: f64 = F64_NAN;
+    var speed: f64 = badal_sea_land_breeze(280.0, 290.0, nan);
+    assert_eq(load64(&speed), load64(&nan), "a NaN from the land is the one NaN, to the bit");
     inside(badal_sea_breeze_penetration_km(5.0, 6.0), 40.0, 60.0, "54 km inland after 6 h");
     same(badal_sea_breeze_penetration_km(0.0, 6.0), 0.0, "none without wind");
     same(badal_sea_breeze_penetration_km(5.0, 0.0), 0.0, "... or time");
@@ -173,6 +201,9 @@ fn supercells() {
     same(badal_significant_tornado(1500.0, 12.4, 150.0, 500.0), 0.0, "no wind part below 12.5 m/s");
     same(badal_significant_tornado(1500.0, 40.0, 150.0, 500.0), 1.5, "... and 1.5 at the most");
     same(badal_significant_tornado(1500.0, 20.0, 150.0, 1500.0), 0.5, "half with the level at 1500 m");
+    same(badal_supercell_composite(2000.0, 20.0, 150.0 / 2.0), 3.0,
+      "a 0-3 km helicity is halved, Thompson et al. (2003), eq. 3");
+    same(badal_supercell_composite(2000.0, 20.0, -200.0), 0.0, "a storm that turns the other way has no index");
 }
 
 # rust src/severe.rs: dcp_derecho_favorable, dcp_weak_wind, dcp_evans_doswell_units, dcp_zero_inputs
@@ -229,6 +260,7 @@ fn bridges() {
     assert(t10 < 230.0 && rho10 < 0.5 && p10 < p, "the air at 10 km");
     near(badal_altitude_to_viscosity(0.0), 0.00001789, 0.000001, "the viscosity at sea level");
     near(badal_wind_at_height(10.0, 10.0, 10.0, 0.03), 10.0, 0.1, "the wind at the same height");
+    same(badal_wind_at_height(5.0, 10.0, 80.0, 0.03), badal_log_wind_profile(5.0, 10.0, 80.0, 0.03), "... at another");
     near(badal_atmosphere_to_speed_of_sound(20.0, 50.0), 344.0, 1.0, "the speed of sound");
     same(badal_altitude_to_rayleigh_scale(0.0), 1.0, "the whole air is above sea level");
     near(badal_altitude_to_rayleigh_scale(10000.0), 0.2609, 0.0001, "26.1 % is above 10 km");
@@ -251,6 +283,9 @@ fn bridges() {
     assert(f64_abs(temp - 25.0) < 0.01 && rain == 0.0 && solar > 500.0, "a summer's day for a plant");
     var cool, none, dark = badal_atmosphere_to_growing_conditions(288.15, 0.0, -10.0);
     assert(f64_abs(cool - 15.0) < 0.01 && none == 0.0 && dark == 0.0, "a night");
+    var mild, dry, unknown = badal_atmosphere_to_growing_conditions(288.15, F64_NAN, F64_NAN);
+    is_nan(unknown, "the light of a sun whose height is not known");
+    assert(mild == cool && dry == 0.0, "and a rain rate that is not known is none");
     same(badal_frost_risk(10.0, 180), 0.0, "no frost in the warmth");
     less(0.5, badal_frost_risk(-5.0, 15), "frost in winter");
     inside(badal_frost_risk(-2.0, 180), 0.0, 0.5, "less in summer");

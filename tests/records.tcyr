@@ -149,6 +149,15 @@ fn reasons() {
       "computation error: a parcel with a dew point of -243.75 °C has no vapor to condense");
     told(badal_lifting_condensation_level_exact(&l, 120.0, 100.0, 90000.0, err), pressure,
       "invalid pressure: 90000 Pa is not above the vapor pressure 104770.65911001226 Pa");
+    told(badal_moist_condensation_level(&l, 20.0, 100.5, 90000.0, err), BADAL_ERR_INVALID_HUMIDITY,
+      "invalid humidity: 100.5% is outside (0, 100]");
+    told(badal_moist_condensation_level(&l, 60.0, 50.0, 90000.0, err), temperature,
+      "invalid temperature: 60 °C is outside -43.15 to 56.85 °C");
+    assert_eq(badal_moist_condensation_level(&l, 50.0, 100.0, 9000.0, err), pressure, "a parcel that boils");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... written");
+    first = "invalid pressure: 9000 Pa must be finite and above the vapor pressure 123";
+    assert(text.len > strlen(first) && memeq(text.ptr, first, strlen(first)) == 1, first);
+    text.len = 0;
     told(badal_moist_adiabat_temperature(303.15, 4000.0, 3000.0, &x, err), pressure,
       "invalid pressure: saturated air from 4000 Pa to 3000 Pa comes to its own saturation vapor pressure, "
       + "where it has no mixing ratio");

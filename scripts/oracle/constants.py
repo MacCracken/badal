@@ -73,6 +73,9 @@ A, B, E0, LV, RV, EPS = F("17.67"), F("243.5"), F("611.2"), F(2501000), F("461.5
 H, C, K = F("6.62607015e-34"), F(299792458), F("1.380649e-23")      # exact since the SI of 2019
 SIGMA = 2 * PI ** 5 * K ** 4 / (15 * H ** 3 * C ** 2)
 KNOT = F(1852, 3600)
+# Romps (2017), eq. 6 to 13, 18 and 19: his own set, which his vapour pressure was fitted with.
+ROMPS_RA, ROMPS_RV, ROMPS_CVA, ROMPS_CVV, ROMPS_CVL = F("287.04"), F(461), F(719), F(1418), F(4119)
+ROMPS_E0V, ROMPS_T, ROMPS_P = F(2374000), F("273.16"), F("611.65")
 BOILING_TURN = (F("273.15") - B) / (1 - F(dec(A * B * RV / LV).sqrt()))
 
 # (name, value, what it is and where it is from)
@@ -129,6 +132,7 @@ DERIVED = [
     ("MAGNUS_ZERO_K", F("273.15") - B, "The pole of Bolton's formula, -243.5 °C (K)."),
     ("BOILING_TURN", BOILING_TURN, "Where Bolton's curve is as steep as the pseudo-adiabat of pure vapour (K): (273.15 - b)/(1 - √(a b Rv/L))."),
     ("LN_E_S0", F(dec(E0).ln()), "ln of the saturation vapour pressure at 0 °C."),
+    ("VAPOR_LIGHTER", 1 - R / RV, "1 - R/Rv: how much lighter than dry air water vapour is."),
     ("GAMMA_TOP", LV / R, "L/R (K)."),
     ("GAMMA_BOTTOM", LV * LV / (CP * RV), "L²/(cp Rv) (K²)."),
 ]
@@ -154,6 +158,19 @@ ROWS = [
     ("ABSORPTION", "ISO 9613-1: 293.15, 273.16, -6.8346, 1.261, 4.6151, 40400, 0.02, 0.391, 9, 280, 4.17, 8686 (8.686 a km), 1.84e-11, "
      "0.01275, 2239.1, 0.1068 and 3352.",
      "293.15 273.16 -6.8346 1.261 4.6151 40400 0.02 0.391 9 280 4.170 8686 1.84e-11 0.01275 2239.1 0.1068 3352.0".split()),
+    ("OVER_ICE", "ln of the vapour pressure (Pa) over ice at T (K): the constant, 1/T, ln T, T. Murphy & Koop (2005), eq. 7.",
+     "9.550426 -5723.265 3.53068 -0.00728332".split()),
+    ("OVER_WATER", "The same over liquid water: the terms outside the hyperbolic tangent. Murphy & Koop (2005), eq. 10.",
+     "54.842763 -6763.22 -4.210 0.000367".split()),
+    ("OVER_WATER_SPLICE", "Those that the hyperbolic tangent multiplies.", "53.878 -1331.22 -9.44523 0.014025".split()),
+    ("OVER_WATER_TURN", "The hyperbolic tangent's own: tanh(0.0415 (T - 218.8)).", "0.0415 218.8".split()),
+    ("FROST_START", "Murphy & Koop (2005), eq. 8, the frost point (K) to 0.06 K: (1.814625 ln e + 6190.134)/(29.120 - ln e).",
+     "1.814625 6190.134 29.120".split()),
+    ("ROMPS", "Romps (2017): the gas constants of dry air and of vapour, 287.04 and 461; the heat capacities at constant pressure over them, "
+     "(719 + 287.04)/287.04 and (1418 + 461)/461; (4119 - 1418 - 461)/461; (2374000 + (4119 - 1418) 273.16)/461 K; and the triple "
+     "point's 273.16 K and 611.65 Pa.",
+     [ROMPS_RA, ROMPS_RV, (ROMPS_CVA + ROMPS_RA) / ROMPS_RA, (ROMPS_CVV + ROMPS_RV) / ROMPS_RV, (ROMPS_CVL - ROMPS_CVV - ROMPS_RV) / ROMPS_RV,
+      (ROMPS_E0V - (ROMPS_CVV - ROMPS_CVL) * ROMPS_T) / ROMPS_RV, ROMPS_T, ROMPS_P]),
     ("SUTHERLAND", "Sutherland's law: 1.716e-5 Pa s at 273.15 K, and 110.4 K.", "1.716e-5 273.15 110.4".split()),
     ("SOLAR", "The Sun at a date, in whole numbers of 1e-8 of a degree and of an au, D days after J2000.0, Julian date 2451545: the mean "
      "anomaly g = 357.529 + 0.98560028 D, the mean longitude q = 280.459 + 0.98564736 D, the longitude q + 1.915 sin g + 0.020 sin 2g, "

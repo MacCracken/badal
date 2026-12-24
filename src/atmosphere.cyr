@@ -157,7 +157,7 @@ fn badal_air_density(pressure_pa: f64, temperature_k: f64): f64 {
 }
 
 # The virtual temperature (K), at which dry air would be as dense as this moist air: T (1 + 0.608 q), q the specific
-# humidity (kg/kg).
+# humidity (kg/kg). badal_moist_virtual_temperature has the ratio of the gas constants in full.
 #must_use
 fn badal_virtual_temperature(temperature_k: f64, specific_humidity: f64): f64 {
     var r: BadalTd;
@@ -165,6 +165,38 @@ fn badal_virtual_temperature(temperature_k: f64, specific_humidity: f64): f64 {
     _badal_td_add_d(&r, &r, 1.0);
     _badal_td_mul_d(&r, &r, temperature_k);
     return _badal_td_round(&r);
+}
+
+# r = e/P, the vapour's share of the air's pressure, which is its share of the molecules. Returns 1, or 0 where no air
+# has it: a vapour pressure below 0 or above the air's, no pressure, or a NaN.
+fn _badal_vapor_part_td(r: *BadalTd, vapor_pressure: f64, total_pressure: f64): i64 {
+    if ((vapor_pressure >= 0.0 && vapor_pressure <= total_pressure && total_pressure > 0.0) == 0) { return 0; }
+    _badal_td_set(r, vapor_pressure);
+    _badal_td_div_d(r, r, total_pressure);
+    return 1;
+}
+
+# r = the virtual temperature (K) of air of which the part `vapor` is vapour: T/(1 - (1 - R/Rv) e/P).
+fn _badal_moist_virtual_td(r: *BadalTd, temperature_k: f64, vapor: *BadalTd): i64 {
+    var d: BadalTd;
+    _badal_td_mul(&d, vapor, &_BADAL_TD_VAPOR_LIGHTER);
+    _badal_td_rsub_d(&d, 1.0, &d);
+    _badal_td_set(r, temperature_k);
+    return _badal_td_div(r, r, &d);
+}
+
+# The virtual temperature (K) of air at a temperature (K), with a vapour pressure and a total pressure (Pa), by the
+# ideal gas law for the dry air and for the vapour: T/(1 - (1 - R/Rv) e/P), R = 287.05287 and Rv = 461.5 J/(kg K). With
+# it badal_air_density gives badal_atmospheric_state_moist_density's density. A NaN for a temperature below 0 K, a
+# vapour pressure below 0 or above the total, and no pressure.
+#must_use
+fn badal_moist_virtual_temperature(temperature_k: f64, vapor_pressure: f64, total_pressure: f64): f64 {
+    var r: BadalTd;
+    if (temperature_k >= 0.0 && _badal_vapor_part_td(&r, vapor_pressure, total_pressure) == 1) {
+        _badal_moist_virtual_td(&r, temperature_k, &r);
+        return _badal_td_round(&r);
+    }
+    return F64_NAN;
 }
 
 # r = the potential temperature (K).

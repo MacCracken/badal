@@ -17,6 +17,7 @@ void register_ground();
 void register_sky();
 void register_life();
 void register_sun_by_date();
+void register_moist();
 
 // The truth that a function has already, for one that is documented as the same, or that puts the results of several in one record.
 static const Function &of(const std::string &name) {
@@ -125,6 +126,7 @@ static void register_ties() {
     tie("badal_lifted_index", 0, 0, 0, 1);
     tie("badal_log_wind_profile", 0, 0, 2, 3);
     tie("badal_dew_point", 1, 0, 1, 0);
+    tie("badal_frost_point", 1, 0, 1, 0);
     tie("badal_wet_bulb_temperature", 0, 0, 1, 0);
     tie("badal_wind_chill", 0, 0, 0, 1);
     tie("badal_heat_index", 0, 80 / 1.8 - 32 / 1.8, 0, 1);                                                   // Steadman's until 80 °F
@@ -151,6 +153,7 @@ int main(int argc, char **argv) {
     register_sky();
     register_life();
     register_sun_by_date();
+    register_moist();
     register_ties();
     return harness(argc, argv);
 }

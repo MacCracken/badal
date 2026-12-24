@@ -309,3 +309,34 @@ badal_sun_irradiance 2119838.9168964094 -0.65606676466082403 5.0471149607150185e
 badal_sun_irradiance 2477519.7654890553 0.14626284923477301 -2.5097391995230786e-20 0.75 # - | one that has risen by 2^-124 rad: near longitude 0 f64s lie so close
 badal_sun_position 2477519.7654890553 0.14626284923477301 -2.5097391995230786e-20 # - | the same sun: only its height is so near nothing
 badal_sun_position 2132057.000705447 -0.69999999999999996 2.2886670888057476e-14 # - | the sun 2^-104 rad from due north at noon, near longitude 0
+
+# Moist air, since 2.2.0: the ends of each source's range, and the values that the sources print.
+badal_vapor_pressure_over_water -33.15 # - | Murphy & Koop's table C1: 37.667 Pa at 240 K
+badal_vapor_pressure_over_water 0.01 # - | the triple point
+badal_vapor_pressure_over_water -54.35 # - | 218.8 K, where the hyperbolic tangent is 0
+badal_vapor_pressure_over_water -150.15 # - | 123 K, which the range leaves out
+badal_vapor_pressure_over_water 58.85 # - | 332 K, which it leaves out too
+badal_vapor_pressure_over_ice -33.15 # - | Murphy & Koop's table C1: 27.272 Pa at 240 K
+badal_vapor_pressure_over_ice 0.01 # - | the triple point, the last that has ice
+badal_vapor_pressure_over_ice 0.010000000000000002 # - | past it
+badal_vapor_pressure_over_ice -163.15 # - | 110 K, which the range leaves out
+badal_frost_point -10 100 # - | above the air's own temperature
+badal_frost_point 0.01 100 # - | the triple point's own vapour, with which it has one by the two formulas or has not
+badal_frost_point 0.01 99.999999 # - | just under it
+badal_frost_point 20 26 # - | near 0 °C
+badal_frost_point 20 27 # - | dew, not frost
+badal_frost_point -60 1e-13 # - | below 110 K
+badal_moist_virtual_temperature 300 3000 3000 # - | vapour alone
+badal_moist_virtual_temperature 288.15 1000 inf # - | the vapour's share is 0
+badal_moist_virtual_temperature 288.15 3000 2999 # - | more vapour than air
+badal_moist_speed_of_sound 288.15 0 101325 # - | the standard atmosphere's 340.294 m/s
+badal_moist_speed_of_sound 300 3000 3000 # - | vapour alone
+badal_moist_sea_level_correction 93500 700 298.15 2500 # -
+badal_moist_sea_level_correction 0 700 298.15 0 # - | no pressure is none at sea level
+badal_moist_sea_level_correction 95000 100000 -328 2500 # - | a mean of exactly 0 K, by the last 3 K of the vapour
+badal_moist_condensation_level 26.85 50 100000 # - | the number that Romps's code is tested with
+badal_moist_condensation_level -43.2 50 100000 # - | colder than 230 K
+badal_moist_condensation_level 56.85 100 17500 # - | the last temperature, saturated
+badal_moist_condensation_level -43.15 1e-6 100 # - | the first
+badal_moist_condensation_level 20 99.999999999999986 90000 # - | 1 ulp from saturation
+badal_moist_condensation_level 50 100 5000 # - | air that boils

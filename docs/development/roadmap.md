@@ -10,26 +10,13 @@ What is left to do, by release. What is done is in the [changelog](../../CHANGEL
 
 | Release | Theme | Stands on |
 |---|---|---|
-| [2.2.x](#22x--moist-air) | Moist air | |
 | [2.3.x](#23x--the-upper-air) | The upper air, to 1000 km | |
-| [2.4.x](#24x--soundings-and-storms) | Soundings and storms | 2.2.x |
-| [2.5.x](#25x--rain-snow-and-fog) | Rain, snow and fog | 2.2.x, 2.4.x |
+| [2.4.x](#24x--soundings-and-storms) | Soundings and storms | |
+| [2.5.x](#25x--rain-snow-and-fog) | Rain, snow and fog | 2.4.x |
 | [2.6.x](#26x--the-sun-and-the-sky) | The sun and the sky | |
-| [2.7.x](#27x--the-ground-and-the-winds-it-makes) | The ground and the winds it makes | 2.2.x, 2.6.x |
+| [2.7.x](#27x--the-ground-and-the-winds-it-makes) | The ground and the winds it makes | 2.6.x |
 | [2.8.x](#28x--weather-in-pravashs-grids) | Weather in pravash's grids | |
 | [2.x.x](#2xx--with-any-release) | With any release | |
-
-## 2.2.x — Moist air
-
-First, since three of the later themes stand on it: 2.4.x, 2.5.x and 2.7.x.
-
-| Today | Better | Module |
-|---|---|---|
-| Vapour pressure: Bolton (1980), over water only | Wexler/Hardy or IAPWS over water, Murphy & Koop (2005) over ice, and with it a frost point | moisture |
-| Virtual temperature: 1 + 0.608 q | The ratio of the gas constants in full | atmosphere |
-| Speed of sound: 331.3 + 0.606 T + 0.0124 RH | √(γ R T) of moist air as an ideal gas; Cramer (1993) to compare with | bridge |
-| Sea-level pressure without WMO's humidity term, e_s·C_h | With it | pressure |
-| Condensation level: Espy's 125 m a degree, or `badal_lifting_condensation_level_exact` with dry air's heat capacity | Romps (2017), a closed form with the heat capacities of moist air | cloud |
 
 ## 2.3.x — The upper air
 
@@ -44,7 +31,7 @@ an answer up there today, is to be decided first.
 | Today | Better | Module |
 |---|---|---|
 | Pseudo-adiabat with constant L and cp | L(T), and the heat of the vapour | stability |
-| `badal_sounding_cape_cin`: the parcel at the ground, temperatures not virtual | Virtual temperatures, and mixed-layer and most-unstable parcels | stability |
+| `badal_sounding_cape_cin`: the parcel at the ground, temperatures not virtual | Virtual temperatures, by `badal_moist_virtual_temperature`'s law, and mixed-layer and most-unstable parcels | stability |
 | Stability class of saturated air by a fixed 6 °C/km | By `badal_moist_adiabatic_lapse_rate` at the air's own temperature and pressure | stability |
 | Freezing level at 6.5 °C/km from the ground | From a sounding | precipitation |
 | SCP and STP without the CIN terms | The Storm Prediction Center's current forms, −40/muCIN and (200 + CIN)/150 | severe |
@@ -95,6 +82,8 @@ The transfer coefficients come first: the day's range and the frost stand on the
 
 Small, and standing on nothing above:
 
+- [ ] A dew point over water by Murphy & Koop's formula, to go with `badal_frost_point`: `badal_dew_point` is Bolton's (moisture)
+- [ ] The level at which rising air is saturated over ice: Romps (2017), eq. 23 (cloud)
 - [ ] Wind chill in winds up to 3 mph, by Environment Canada's second equation; its limits are to be checked at the source (wind)
 - [ ] A run on aarch64 and Windows hardware, and on macOS: so far qemu and wine have stood in for the first two
 - [ ] What the [audit](../audit/2026-12-23-audit.md) of 2.0.0 left open: planted faults as a test of the gates themselves, and the sources that could not be opened

@@ -23,6 +23,7 @@ What each AGNOS library takes from the weather, how to hand it over, and what is
 |---|---|---|
 | Temperature | kelvins in a state, in fluxes and radiation; °C where the parameter says `celsius` or `_c` | ushma K; bhava, garjan and goonj °C |
 | Pressure | Pa | bhava hPa **at sea level**; goonj's `pressure_to_atm` hPa |
+| Vapour pressure | Pa: `badal_vapor_pressure_over_water(celsius) * percent / 100.0`, for the virtual temperature, the speed of sound and the sea-level pressure of moist air | |
 | Wind | m/s; `badal_wind_chill` alone km/h | bhava, pavan m/s |
 | Humidity | percent | percent in bhava, goonj and prakash; vanaspati's core takes a fraction, which its weather bundle makes |
 | Lapse rate | above 0 where the air cools with height | goonj: the change with height, so below 0 |
@@ -166,7 +167,7 @@ bhava makes energy, stress and mood of nine fields. badal knows seven of them:
 |---|---|---|
 | `temperature_c` | °C | `badal_atmospheric_state_temperature_celsius(&air)` |
 | `humidity_pct` | % | `air.humidity_percent` |
-| `pressure_hpa` | hPa, **at sea level** | `badal_sea_level_correction(P, altitude, T) / 100.0` |
+| `pressure_hpa` | hPa, **at sea level** | `badal_sea_level_correction(P, altitude, T) / 100.0`, or `badal_moist_sea_level_correction` with the vapour's pressure: 0.8 hPa less on a humid day at 700 m |
 | `light_lux` | lux | `badal_irradiance_to_illuminance(irradiance)` |
 | `noise_db` | dB | nothing: bhava's default, 30, or the game's own |
 | `wind_speed_ms` | m/s | the wind as badal has it |
@@ -348,6 +349,8 @@ fn falls_for_garjan(kind): i64 {
 - **Thunder waits its distance / 343 s**, whatever the temperature. `bridge_thunder_distance_from_flash(5.0, 0.0)` is 1656.5 m, heard after 4.83 s. For a wait of exactly t
   seconds give `thunder_new` t × 343.
 - **goonj's gradient has the other sign**: `-BADAL_LAPSE_RATE`. At 1000 m over ground at 0 °C sound travels at 327.36 m/s; with badal's sign, 335.24.
+- **The speed of sound**: `badal_moist_speed_of_sound(kelvin, vapour, pascals)`, with the vapour's pressure (Pa) as under [Units](#units). At 40 °C and saturation it has
+  359.0 m/s where `badal_atmosphere_to_speed_of_sound`, a line through everyday temperatures, has 356.8, and at −40 °C 306.1 where that has 308.3.
 - **Absorption**: goonj's is in dB/m and takes frequency, humidity, temperature, atmospheres. badal's is in dB/km and takes temperature, humidity, frequency, always at
   sea-level pressure. At 4 kHz, 0 °C, 80 % and 1 atm both say 49.185 dB/km; at 950 hPa goonj says 48.434.
 
@@ -385,5 +388,9 @@ In 9 m/s: −5 °C feels like −13.28, 22 °C at 60 % like 22, 35 °C at 60 % l
 
 - `badal_atmospheric_htc` (5.7 + 3.8 V) and the transfer in `badal_sensible_heat_flux` (3.015 ρ V) are two film coefficients: 17.1 and 11.1 W/(m² K) at 3 m/s and
   1.225 kg/m³. Do not mix them in one balance.
+- `badal_saturation_vapor_pressure` is Bolton's, and so are the dew point, the wet bulb and all that is built on them. `badal_vapor_pressure_over_water` and
+  `badal_vapor_pressure_over_ice` are Murphy and Koop's, with the frost point: 0.1 % more at 20 °C, and a NaN outside their range. In one sum take one of them throughout.
+- `badal_lifting_condensation_level_exact` takes a dew point, `badal_moist_condensation_level` a relative humidity (%): 100 times the vapour pressure at the dew point
+  over that at the temperature. Neither can tell that it was given the other.
 - `badal_solar_declination` takes a day of the year and is mostly within 1°, at most 1.5° off in 1950 to 2050. `badal_sun_at` takes a date and is good to about 1′.
 - `badal_frost_risk` counts the days of a northern year.

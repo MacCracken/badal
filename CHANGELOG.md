@@ -2,6 +2,45 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
+Moist air: a better model beside each of the simple ones, under a name of its own ([ADR 003](docs/adr/003-accuracy-over-parity.md)). Every function of 2.1.0 is
+there and gives the same bits. A program changes its tag and nothing else. The formulas, their sources and tables beside the old ones are in
+[math.md](docs/architecture/math.md#vapor-pressure-over-water-and-over-ice--murphy--koop-2005).
+
+### Added
+- **moisture**: `badal_vapor_pressure_over_water` and `badal_vapor_pressure_over_ice`, Murphy & Koop (2005). Over water from −150.15 to 58.85 °C, supercooled below
+  0 °C; over ice from −163.15 °C to the triple point; a NaN outside. At −10 °C ice has 9 % less than water, at −40 °C a third less.
+  `badal_saturation_vapor_pressure` stays Bolton's, over water alone.
+- **moisture**: `badal_frost_point`, where the vapour pressure over ice is the air's. Air at −10 °C and 50 % has −16.5 °C, and a dew point of −18.5 °C.
+- **atmosphere**: `badal_moist_virtual_temperature(temperature_k, vapor_pressure, total_pressure)`, with the ratio of the gas constants in full, where
+  `badal_virtual_temperature` has 0.608 q.
+- **bridge**: `badal_moist_speed_of_sound(temperature_k, vapor_pressure, total_pressure)`, √(γ R T) of moist air as an ideal gas. It is within 0.07 % of real air's from
+  −40 to 60 °C at a humidity of 50 % (Gavioso et al., 2025). `badal_atmosphere_to_speed_of_sound`, a line through everyday temperatures, is 1.5 m/s off at −40 °C, and 2.2 m/s below the new one at
+  40 °C in saturated air.
+- **pressure**: `badal_moist_sea_level_correction`, with WMO's humidity term, 0.12 K for each hPa of vapour. On a humid day at 700 m that is 0.8 hPa less than
+  `badal_sea_level_correction` gives.
+- **cloud**: `badal_moist_condensation_level(out, temp_celsius, humidity_percent, pressure_pa, err)`, Romps's (2017) exact level, with the heat capacities of moist air,
+  for a relative humidity. At 30 °C with a dew point of 20 °C it is 1281 m, where `badal_lifting_condensation_level_exact` has 1263 and Espy's rule 1250.
+  It takes air of −43.15 to 56.85 °C, where Romps fitted his vapour pressure; a level colder than that is an extrapolation, which the comment sizes.
+- **oracle**: `truth_moist.cpp`, the exact values of the seven, and rows where they are hard: air 1 ulp from saturation, a pressure hardly above the vapour's, the ends of each
+  range, a frost point next to 0 °C.
+- **tests**: `moist.tcyr` holds them to what their sources print: Murphy and Koop's table for checking computer codes, two of IAPWS's values, Gavioso's
+  table of the speed of sound, WMO's equation, and the number that Romps's own code is tested with.
+- **benches**: seven, for the new functions.
+
+### Changed
+- A program without `dce`, or for aarch64 or Windows, whose builds keep what is not called, grows by the new functions of the core.
+- **moisture**: the comment of `badal_saturation_vapor_pressure` says how near it is to the new formula, 0.2 % from −30 to 35 °C.
+- **docs**: the [roadmap](docs/development/roadmap.md) has only what is left to do, in releases from 2.3.x on.
+
+### Performance
+- The functions of 2.1.0 take the time they took: over ten turns of each release, one after the other on x86_64, the least times of the 63 benches above 10 ns differ by
+  −0.4 % to +1.0 %.
+- New, a call: `badal_moist_virtual_temperature` 0.72 µs, `badal_moist_speed_of_sound` 1.51 µs, `badal_moist_sea_level_correction` 2.18 µs,
+  `badal_vapor_pressure_over_ice` 3.37 µs, `badal_vapor_pressure_over_water` 5.81 µs, `badal_moist_condensation_level` 22.0 µs, `badal_frost_point` 26.5 µs. All are in
+  [the table](docs/benchmarks-rust-v-cyrius.md), whose figures for the older functions are lower than 2.1.0's because the machine was less busy.
+
 ## [2.1.0] - 2026-12-24
 
 The bridges: what a program needs to put badal's weather beside the other AGNOS libraries ([guide](docs/guides/bridges.md),

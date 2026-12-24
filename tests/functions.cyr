@@ -779,6 +779,24 @@ fn add_ground() {
     return 0;
 }
 
+# ── moist air ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+fn w_frost_point(a, out): i64 { store64(out, badal_frost_point(load64(a), load64(a + 8), out + 8)); return 0; }
+fn w_moist_level(a, out): i64 { return badal_moist_condensation_level(out, load64(a), load64(a + 8), load64(a + 16),
+      0); }
+
+fn add_moist() {
+    add("badal_vapor_pressure_over_water", &badal_vapor_pressure_over_water, 1);
+    add("badal_vapor_pressure_over_ice", &badal_vapor_pressure_over_ice, 1);
+    add("badal_frost_point", &w_frost_point, 0);
+    add("badal_moist_virtual_temperature", &badal_moist_virtual_temperature, 3);
+    add("badal_moist_speed_of_sound", &badal_moist_speed_of_sound, 3);
+    add("badal_moist_sea_level_correction", &badal_moist_sea_level_correction, 4);
+    add("badal_moist_condensation_level", &w_moist_level, 0);
+    add("badal_moist_level_near_saturation", &w_moist_level, 0);
+    return 0;
+}
+
 # Fills the table. New ones go last: the numbers that tests/bits.tcyr draws for a function go by its place.
 fn add_all() {
     add_td();
@@ -790,5 +808,6 @@ fn add_all() {
     add_ground();
     add_life();
     add_sun_by_date();
+    add_moist();
     return 0;
 }

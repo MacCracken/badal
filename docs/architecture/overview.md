@@ -16,11 +16,11 @@ src
 ├── wide.cyr           — integers of 320 to 2,560 bits for the few sums that cancel past a triple-double, and for angles of any size
 ├── atmosphere.cyr     — 7-layer ISA / US76 to 84.852 km, BadalAtmosphericState (validated, also when read),
 │                        standard density, pressure/density altitude (exact inverses), geopotential ↔ geometric
-├── pressure.cyr       — barometric formula, PGF, geostrophic wind (speed and vector), MSLP reduction, QNH (ICAO)
-├── moisture.cyr       — saturation VP (Bolton), dew point, mixing ratio, humidity, moist air's density, heat index (NWS), wet bulb (Stull; ASHRAE)
+├── pressure.cyr       — barometric formula, PGF, geostrophic wind (speed and vector), MSLP reduction (dry; with WMO's humidity term), QNH (ICAO)
+├── moisture.cyr       — saturation VP (Bolton; over water and ice by Murphy & Koop), dew point, frost point, mixing ratio, humidity, moist air's density, heat index (NWS), wet bulb (Stull; ASHRAE)
 ├── wind.cyr           — Coriolis (IERS Ω), wind chill, Beaufort (WMO), thermal wind, wind vector, direction, log profile
 ├── precipitation.cyr  — rain rate, 7 precip types (warm-layer wet bulb), WMO intensity, snow SLR, freezing level
-├── cloud.cyr          — 10 cloud types, cloud base, LCL (Espy rule; exact)
+├── cloud.cyr          — 10 cloud types, cloud base, LCL (Espy rule; exact; Romps's, with moist air's heat capacities)
 ├── condition.cyr      — the weather in a word: thunder, what falls, fog, or the sky by eighths
 ├── adiabat.cyr        — the pseudo-adiabat as a Taylor series
 ├── stability.cyr      — lapse rates, symmetric neutral band, parcel ascent, sounding CAPE/CIN, LI, K-index, TT, N²
@@ -30,7 +30,7 @@ src
 ├── sun.cyr            — the sun at a Julian date (USNO), its place in the sky over a place, its light on level ground
 ├── mesoscale.cyr      — sea/land breeze, katabatic/anabatic, valley wind, UHI heuristic, canyon SVF
 ├── severe.cyr         — SCP, STP, DCP (SPC; the DCP single-CAPE and full), BRN, EHI, threat level
-├── bridge.cyr         — primitive-value bridges for pavan, goonj (ISO 9613-1 absorption), prakash, vanaspati, bhava
+├── bridge.cyr         — primitive-value bridges for pavan, goonj (ISO 9613-1 absorption, the speed of sound), prakash, vanaspati, bhava
 ├── soorat.cyr         — render grids, seeded cloud-cover and turbulence fields
 ├── thermal.cyr        — the weather on ushma's grid of the ground, heat into ushma's materials, radiative cooling (dist/badal-thermo.cyr)
 └── coupling.cyr       — pravash vertical-slice convection and horizontal-plane forcing, floods and their ground (dist/badal-fluids.cyr)
@@ -40,7 +40,7 @@ src
 
 ```
 altitude ──> atmosphere ──> T, P, ρ ──> BadalAtmosphericState ──> moisture / stability / surface
-T, RH ──> moisture ──> Td, Tw, HI ──> cloud (base, LCL) ──> precipitation (type, rate, intensity)
+T, RH ──> moisture ──> e, Td, Tf, Tw, HI ──> cloud (base, LCL) ──> precipitation (type, rate, intensity)
 lat, day, hour ──> radiation ──> irradiance, net radiation ──> mesoscale / surface
 date, lat, lon ──> sun ──> zenith, azimuth, irradiance
 irradiance, sky emissivity, wind, state ──> thermal ──> ushma UsGrid1D

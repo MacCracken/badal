@@ -10,10 +10,10 @@ Complete meteorology library in [Cyrius](https://github.com/MacCracken/cyrius): 
 
 | Module | Bundle | What it has |
 |--------|--------|-------------|
-| `atmosphere` | `badal` | 7-layer ISA / US76 to 84.852 km, `BadalAtmosphericState`, virtual/potential temp, exact pressure/density altitude |
-| `pressure` | `badal` | Barometric formula, PGF, geostrophic wind, MSLP reduction, QNH (ICAO) |
-| `moisture` | `badal` | Saturation VP (Bolton), dew point, humidity, the density of moist air, heat index (NWS), wet bulb (Stull; psychrometric) |
-| `cloud` | `badal` | 10 cloud types, cloud base, LCL (rule of thumb and exact) |
+| `atmosphere` | `badal` | 7-layer ISA / US76 to 84.852 km, `BadalAtmosphericState`, virtual (two ways) and potential temp, exact pressure/density altitude |
+| `pressure` | `badal` | Barometric formula, PGF, geostrophic wind, MSLP reduction (dry; with WMO's humidity term), QNH (ICAO) |
+| `moisture` | `badal` | Saturation VP (Bolton; over water and over ice by Murphy & Koop), dew point, frost point, humidity, the density of moist air, heat index (NWS), wet bulb (Stull; psychrometric) |
+| `cloud` | `badal` | 10 cloud types, cloud base, LCL (rule of thumb; exact; Romps's with moist air's heat capacities) |
 | `condition` | `badal` | The weather in a word: thunderstorm, what falls, fog, or the sky by eighths |
 | `wind` | `badal` | Coriolis, wind chill, Beaufort (WMO), thermal wind, direction, log profile |
 | `stability` | `badal` | Parcel ascent (pseudo-adiabat), sounding CAPE/CIN, lapse rates, lifted/K/TT indices, Brunt-Väisälä |
@@ -37,7 +37,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.1.0"
+tag = "2.2.0"
 modules = ["dist/badal.cyr"]
 ```
 
@@ -68,8 +68,8 @@ Programs to run: [basic.cyr](docs/examples/basic.cyr), [sun.cyr](docs/examples/s
 
 ```sh
 cyrius deps                    # fills lib/
-cyrius test                    # 18 suites, 2,274 assertions
-cyrius bench                   # 63 benches, 54 of them the crate's
+cyrius test                    # 19 suites, 2,393 assertions
+cyrius bench                   # 71 benches, 54 of them the crate's
 bash scripts/gates.sh          # everything: the truth on three targets, the suites on five builds, fuzzing; needs g++, MPFR, qemu and wine
 ```
 

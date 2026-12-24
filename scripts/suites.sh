@@ -15,7 +15,7 @@ export WINEDEBUG=-all
 [ $# -gt 0 ] || set -- elf
 # Every suite and the number of assertions it holds: one that is gone or cut short fails, and so does one that is not named here. One that has
 # grown fails until its new number is here, or what it gained could go again unseen.
-declare -A HOLDS=([air]=229 [atmosphere]=177 [bits]=4 [clouds]=196 [coupling]=202 [flush]=6 [foundation]=76 [integration]=17 [lift]=84 [logging]=41 [records]=448
+declare -A HOLDS=([air]=229 [atmosphere]=177 [bits]=4 [clouds]=196 [coupling]=202 [flush]=6 [foundation]=76 [integration]=17 [lift]=84 [logging]=41 [moist]=110 [records]=457
     [sky]=282 [soorat]=82 [sun]=195 [surface]=60 [thermal]=154 [truth]=4 [wide]=17)
 AT_ONCE=$(($(nproc) / 2 > 1 ? $(nproc) / 2 : 1))         # the host is shared
 one() { # one <target> <suite> : what it printed is in <target>/<suite>.out, the refusal, if any, in .bad

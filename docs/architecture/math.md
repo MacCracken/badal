@@ -70,7 +70,7 @@ inverted exactly per layer (ρ is monotone in h):
 e_s(T) = 611.2 × exp(17.67 × T / (T + 243.5))   [Pa]
 ```
 T in °C. Coefficients: a = 17.67, b = 243.5, e_s0 = 611.2 Pa. Within 0.1% of
-Wexler over −30…35 °C. Returns 0 at and below the pole T = −243.5 °C.
+Wexler over −30…35 °C, and 0.2% of Murphy & Koop. Returns 0 at and below the pole T = −243.5 °C.
 Slope (used by Penman-Monteith): de_s/dT = e_s × a b / (T + b)².
 
 Source: Bolton, D. (1980). "The Computation of Equivalent Potential Temperature." *Monthly Weather Review*, 108(7), 1046–1053.
@@ -82,6 +82,49 @@ T_d = b × γ / (a - γ) = b (x + a T) / (a b - x),   x = ln(RH/100) (T + b)   [
 ```
 Uses same Bolton coefficients as saturation VP for consistency. Below −243.5 °C,
 where e_s is 0, there is none; at −243.5 °C it is −243.5 °C, the limit for any RH.
+
+### Vapor Pressure over Water and over Ice — Murphy & Koop (2005)
+```
+ice, 110 K < T ≤ 273.16 K (eq. 7):
+  ln e_i = 9.550426 − 5723.265/T + 3.53068 ln T − 0.00728332 T
+liquid water, 123 K < T < 332 K (eq. 10):
+  ln e_w = 54.842763 − 6763.22/T − 4.210 ln T + 0.000367 T
+           + tanh(0.0415 (T − 218.8)) (53.878 − 1331.22/T − 9.44523 ln T + 0.014025 T)
+```
+e in Pa, T in K; `badal_vapor_pressure_over_water` and `badal_vapor_pressure_over_ice` take °C. Outside these ranges a
+NaN. That is where the paper's fits end, and over ice the triple point, above which there is none.
+
+| °C | over water | over ice | Bolton |
+|---:|---:|---:|---:|
+| −60 | 1.8636 | 1.0818 | 1.8923 |
+| −40 | 18.912 | 12.844 | 18.958 |
+| −20 | 125.50 | 103.25 | 125.74 |
+| −10 | 286.45 | 259.89 | 286.77 |
+| 0 | 611.21 | 611.15 | 611.20 |
+| 20 | 2339.4 | | 2336.9 |
+| 50 | 12352 | | 12402 |
+
+One paper serves for both, so that the two meet at the triple point, 611.657 Pa, and it has numbers for supercooled water,
+which the international standard has not. From 0.01 to 58.85 °C the formula over water is within 0.025 % of that standard's
+equation (IAPWS SR1-86(1992)); over ice it is within 0.025 % of IAPWS R14-08(2011) down to −40 °C and 0.11 % down to −100 °C.
+Hardy's (1998) form of Wexler's equation, which is common below 0 °C, is made for 0 °C and above: it is 0.6 % higher
+at −40 °C and 4.5 % at −60 °C.
+
+This is the pressure of vapour that is alone with the water. Under a bar of air it is some 0.5 % more (Murphy & Koop,
+fig. 10a), which is not counted.
+
+Source: Murphy, D.M., Koop, T. (2005). "Review of the vapour pressures of ice and supercooled water for atmospheric
+applications." *Q. J. R. Meteorol. Soc.*, 131, 1539–1565, [doi:10.1256/qj.04.94](https://doi.org/10.1256/qj.04.94);
+the check values of its table C1 are in `tests/moist.tcyr`.
+
+### Frost Point
+```
+solve e_i(T_f) = RH/100 × e_w(T)
+```
+RH is over liquid water at any temperature, as WMO defines it. ln e_i only grows with the temperature in its range, so
+that there is one root, by Newton's method inside a bracket. There is none where the air's vapour pressure is above 611.657 Pa:
+it has a dew point then, over 0.01 °C. Below 0 °C the frost point is above the dew point: air at −10 °C and
+50 % has −16.54 and −18.46 °C. Over 90.7 % at −10 °C, and 67.9 % at −40 °C, it is above the air's own temperature.
 
 ### Mixing Ratio
 ```
@@ -188,6 +231,14 @@ Edges: e = P is air that is all vapour, with the density P/(Rv T); e > P is a Na
 `badal_atmospheric_state_new` did not check: +∞ at 0 K, or a NaN without a pressure; a NaN for a temperature, pressure
 or humidity below 0.
 
+### Virtual Temperature
+```
+T_v = T / (1 − (1 − R/Rv) e/P)       (badal_moist_virtual_temperature)
+T_v ≈ T (1 + 0.608 q)                 (badal_virtual_temperature)
+```
+The first is the density above put into P = ρ R T_v, with nothing rounded. Air that is all vapour has T Rv/R. A NaN for
+T < 0 K, e < 0, e > P or P = 0; an e/P of 0 for an infinite pressure.
+
 ## Pressure
 
 ### Barometric Formula (isothermal)
@@ -204,6 +255,14 @@ Hypsometric equation over a fictitious column at its mean temperature
 (WMO-No. 8, 2018, §3.7.2, without the humidity term e_s·C_h). WMO gives it for
 stations below 750 m, and has not standardized a single reduction method for high
 stations; the function takes any height. A NaN for T_mv ≤ 0 K.
+
+`badal_moist_sea_level_correction` has the term, e_s the station's vapour pressure:
+```
+T_mv = T_station + 0.0065 × h / 2 + e_s × C_h,   C_h = 0.12 K/hPa
+```
+At 700 m, 935 hPa, 25 °C and a vapour pressure of 25 hPa that is 1011.67 hPa, and 1012.47 without it. WMO's exponential
+form, 3.2, has the g/R used here; its form in logarithms, 3.1, has 0.0148275 K/m for g/(R ln 10), which is 9.80 m/s² and not
+9.80665: 5 Pa less in that example. A NaN too for e_s < 0 or above the station's pressure.
 
 ### Altimeter Setting (QNH)
 Defined through the ICAO standard atmosphere, independent of actual temperature:
@@ -352,6 +411,52 @@ Agrees with Bolton (1980), T_L = 1/(1/(T_d − 56) + ln(T/T_d)/800) + 56, within
 for 0 to 45 °C and a spread of up to 20 °C, and within 0.05 K for one of up to 40 °C.
 In colder, drier air the fit is further off: 0.17 K at −35/−75 °C. MetPy's `lcl` has the
 same 864.8 hPa and 17.68 °C for 1000 hPa and 30/20 °C.
+
+### Condensation Level with Moist Air's Heat Capacities — Romps (2017)
+```
+RH/100 × (T_LCL/T)^(c_pm/R_m) × p*(T) = p*(T_LCL)
+p*(T) = p_trip (T/T_trip)^((c_pv − c_vl)/R_v) exp[(E_0v − (c_vv − c_vl) T_trip)/R_v × (1/T_trip − 1/T)]
+p_LCL = p (T_LCL/T)^(c_pm/R_m),   z_LCL = c_pm (T − T_LCL)/g
+```
+R_m and c_pm are the gas constant and the heat capacity of the air with its vapour, by mass. Romps writes the root with Lambert's
+W. The library solves the same equation in s = T/T_LCL − 1,
+```
+ln(RH/100) + b s − a ln(1 + s) = 0,   a = c_pm/R_m + (c_vl − c_pv)/R_v,   b = (E_0v − (c_vv − c_vl) T_trip)/(R_v T)
+```
+by Newton's method inside a bracket. Over the whole range b > 20.4 and a < 9, so the left side only grows, and since
+ln(1 + s) < s the root is below −ln(RH/100)/(b − a). With x = e/p, the vapour's share of the pressure,
+c_pm/R_m = (1 − x) c_pa/R_a + x c_pv/R_v.
+
+R_a = 287.04, R_v = 461, c_va = 719, c_vv = 1418, c_vl = 4119 J/(kg K), E_0v = 2.3740 × 10⁶ J/kg, T_trip = 273.16 K,
+p_trip = 611.65 Pa, c_pa = c_va + R_a, c_pv = c_vv + R_v: Romps's own, since his p* was fitted with them. g is
+9.80665 m/s²; his code has 9.81, and gives heights 0.03 % lower. With his g the library has his code's own check value,
+1433.844139 m for 300 K, 50 % and 1000 hPa, to all the digits there are.
+
+He puts the uncertainty at some 5 m, that of the measured vapour pressures, which p* follows within 0.5 % from 233 to 330 K.
+230 K is the coldest that he has reliable measurements for, and near it, at 235 K, droplets freeze by themselves. A parcel that starts
+outside 230 to 330 K is refused. One whose level is colder than 230 K has an answer, which is an extrapolation: p* is
+2.4 % above Murphy & Koop's formula at 220 K, 9 % at 200 K and 15 % at 180 K, itself uncertain by several percent there. With
+their formula in its place the level is lower:
+
+| Temperature of the level | lower by up to |
+|---|---:|
+| 230 K | 9 m |
+| 220 K | 25 m |
+| 200 K | 70 m |
+| 180 K | 90 m |
+
+| T, T_d, P | this | with dry air's heat capacity | Espy |
+|---|---:|---:|---:|
+| 35, 25 °C, 1000 hPa | 1294 m | 1269 m | 1250 m |
+| 30, 20 °C, 1000 hPa | 1281 m | 1263 m | 1250 m |
+| 35, 5 °C, 950 hPa | 3722 m | 3700 m | 3750 m |
+| 10, 5 °C, 1000 hPa | 627 m | 624 m | 625 m |
+| 20, −10 °C, 1000 hPa | 3658 m | 3649 m | 3750 m |
+
+(The relative humidity here is e_w(T_d)/e_w(T) by Murphy & Koop.)
+
+Source: Romps, D.M. (2017). "Exact Expression for the Lifting Condensation Level." *J. Atmos. Sci.*, 74, 3891–3900,
+[doi:10.1175/JAS-D-17-0102.1](https://doi.org/10.1175/JAS-D-17-0102.1).
 
 ### Cloud Base / LCL Approximation
 ```
@@ -743,8 +848,27 @@ outdoors — Part 1: Calculation of the absorption of sound by the atmosphere*.
 
 ### Speed of Sound (goonj)
 ```
-c ≈ 331.3 + 0.606 T + 0.0124 RH   [m/s], T in °C, RH in %
+c ≈ 331.3 + 0.606 T + 0.0124 RH   [m/s], T in °C, RH in %     (badal_atmosphere_to_speed_of_sound)
+c = √(γ R T_v),   γ = (7 + x)/(5 + x),   x = e/P                (badal_moist_speed_of_sound)
 ```
+The second is the speed in an ideal gas of molecules with 5 degrees of freedom (dry air) and 6 (water), T_v being the virtual
+temperature above. Dry air at 288.15 K has the standard atmosphere's 340.294 m/s, and air that is all vapour √(4/3 Rv T).
+
+| | −40 °C | 0 °C | 20 °C | 40 °C |
+|---|---:|---:|---:|---:|
+| ideal gas, 0 % | 306.10 | 331.32 | 343.23 | 354.75 |
+| ideal gas, 100 % | 306.11 | 331.64 | 344.51 | 359.00 |
+| the line, 0 % | 307.06 | 331.30 | 343.42 | 355.54 |
+| the line, 100 % | 308.30 | 332.54 | 344.66 | 356.78 |
+
+The line gives a percent of humidity the same 0.0124 m/s in cold air and in warm, and there is much less vapour in the cold.
+Gavioso et al. (2025, table 4) have the speed in real air at 1 atm, with its heat capacities, its virial coefficients and the
+relaxation of its molecules, which makes a high tone faster than a low one. The ideal gas is within 0.07 % of all their rows from
+−40 to 60 °C, which are at a humidity of 50 %, and of dry air at 20 °C: 343.234 m/s for 343.333 at the lowest frequencies and
+343.471 at 10 kHz, and 343.874 for 343.958 and 343.988 at 50 %.
+
+Sources: Bohn, D.A. (1988). "Environmental Effects on the Speed of Sound." *J. Audio Eng. Soc.*, 36(4), eq. 5 and 10; Gavioso et al.
+(2025). "Speed of sound in humid air." *J. Phys. Chem. Ref. Data*, 54, 043101, [doi:10.1063/5.0294663](https://doi.org/10.1063/5.0294663).
 
 ### Rayleigh Optical Depth Scale (prakash)
 ```

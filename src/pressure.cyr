@@ -7,7 +7,7 @@ const _BADAL_EPSILON = 0.0000000000000002220446049250313;
 # overflows or comes to 0.
 fn _badal_hypsometric_td(r: *BadalTd, pressure_pa: f64, altitude_m: f64, temperature: *BadalTd): i64 {
     if ((pressure_pa == 0.0 || f64_is_finite(pressure_pa) == 0) && f64_is_finite(altitude_m) == 1
-        && temperature.h == temperature.h) {
+      && temperature.h == temperature.h) {
         return _badal_td_set(r, pressure_pa);
     }
     _badal_td_mul_d(r, &_BADAL_TD_G_OVER_R, altitude_m);
@@ -74,8 +74,9 @@ fn badal_geostrophic_wind(out: *HVec2d, pressure_gradient: *HVec2d, density: f64
 }
 
 # A station's pressure (Pa) reduced to sea level through a column at its mean temperature, that of the station and half
-# the standard gradient below it: P e^(g h/(R (T + 0.0065 h/2))). WMO-No. 8, without its humidity term; WMO gives it for
-# stations below 750 m, and this takes any height. A NaN where that mean is at or below absolute zero.
+# the standard gradient below it: P e^(g h/(R (T + 0.0065 h/2))). WMO-No. 8, without its humidity term, which
+# badal_moist_sea_level_correction has; WMO gives it for stations below 750 m, and this takes any height. A NaN where
+# that mean is at or below absolute zero.
 #must_use
 fn badal_sea_level_correction(station_pressure: f64, altitude_m: f64, temperature_k: f64): f64 {
     var t: BadalTd;
@@ -85,6 +86,27 @@ fn badal_sea_level_correction(station_pressure: f64, altitude_m: f64, temperatur
     _badal_td_add(&t, &t, &r);
     if (t.h <= 0.0) { return F64_NAN; }
     _badal_td_div_d(&t, &t, 0.9765625);
+    _badal_hypsometric_td(&r, station_pressure, altitude_m, &t);
+    return _badal_td_round(&r);
+}
+
+# The same with WMO's humidity term: the column is as light as its mean virtual temperature says, for which WMO-No. 8,
+# eq. 3.2, adds 0.12 K for each hPa of the station's vapour pressure (Pa): P e^(g h/(R (T + 0.0065 h/2 + 0.0012 e))).
+# Without vapour it is badal_sea_level_correction; with it, less for a station above the sea and more for one below. A
+# NaN where that mean is at or below absolute zero, and for a vapour pressure below 0 or above the station's pressure.
+#must_use
+fn badal_moist_sea_level_correction(station_pressure: f64, altitude_m: f64, temperature_k: f64,
+  vapor_pressure: f64): f64 {
+    if ((vapor_pressure >= 0.0 && vapor_pressure <= station_pressure) == 0) { return F64_NAN; }
+    var t: BadalTd;
+    var r: BadalTd;
+    _badal_td_prod_dd(&t, temperature_k, 0.6103515625);  # 20000/32768 of the mean T + 65 h/20000 + 24 e/20000, exact
+    _badal_td_prod_dd(&r, altitude_m, 0.001983642578125);
+    _badal_td_add(&t, &t, &r);
+    _badal_td_prod_dd(&r, vapor_pressure, 0.000732421875);
+    _badal_td_add(&t, &t, &r);
+    if (t.h <= 0.0) { return F64_NAN; }
+    _badal_td_div_d(&t, &t, 0.6103515625);
     _badal_hypsometric_td(&r, station_pressure, altitude_m, &t);
     return _badal_td_round(&r);
 }

@@ -11,7 +11,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.1.0"
+tag = "2.2.0"
 modules = ["dist/badal.cyr"]
 ```
 
@@ -48,7 +48,7 @@ stdlib = ["alloc", "fmt", "string", "syscalls"]
 
 [deps.badal]
 git = "https://github.com/MacCracken/badal.git"
-tag = "2.1.0"
+tag = "2.2.0"
 modules = ["dist/badal.cyr", "dist/badal-thermo.cyr", "dist/badal-fluids.cyr"]
 
 [deps.ushma]

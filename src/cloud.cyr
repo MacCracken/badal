@@ -269,6 +269,125 @@ fn badal_lifting_condensation_level_exact(out: *BadalLcl, temp_celsius: f64, dew
     return BADAL_ERR_NONE;
 }
 
+# ── with the heat capacities of moist air ───────────────────────────────────────────────────────────────────────────
+
+# Number k of Romps's set.
+#must_use
+fn _badal_romps(k): *BadalTd { return &_BADAL_TD_ROMPS + 24 * k; }
+
+# What the level's equation needs, a row of three: ln of the relative humidity's share, and the equation's a and b.
+enum _BadalRompsCase {
+    _BADAL_ROMPS_HUMIDITY = 0;
+    _BADAL_ROMPS_A = 24;
+    _BADAL_ROMPS_B = 48;
+}
+
+# The equation of s = T/T_LCL - 1, and its derivative at out + 24: ln RH + b s - a ln(1 + s) = 0. Romps (2017), the
+# equation before his eq. 22, whose root he writes with Lambert's W. b > a, so that it only grows.
+fn _badal_romps_equation(of, s: *BadalTd, out): i64 {
+    var w: BadalTd;
+    _badal_td_ln1p(&w, s);
+    _badal_td_mul(&w, &w, of + _BADAL_ROMPS_A);
+    _badal_td_mul(out, s, of + _BADAL_ROMPS_B);
+    _badal_td_sub(out, out, &w);
+    _badal_td_add(out, out, of);
+    _badal_td_add_d(&w, s, 1.0);
+    _badal_td_div(&w, of + _BADAL_ROMPS_A, &w);
+    return _badal_td_sub(out + 24, of + _BADAL_ROMPS_B, &w);
+}
+
+# Between these (°C), 230 and 330 K, Romps fitted his vapour pressure over liquid water to the measurements.
+const _BADAL_ROMPS_LEAST = -43.15;
+const _BADAL_ROMPS_MOST = 56.85;
+
+# Puts the lifting condensation level at `out`, for a parcel at a temperature (°C), a relative humidity over liquid
+# water (%) and a pressure (Pa): Romps (2017), eq. 22, which is exact for heat capacities that do not change with the
+# temperature. It takes the humidity where badal_lifting_condensation_level_exact takes a dew point: one given for the
+# other is an answer to another question, and no error. The parcel cools at its own rate, g over the heat capacity of
+# the moist air, where that function has dry air's. The numbers are Romps's own, with which his vapour pressure was
+# fitted, and g is BADAL_G. At 100 % the level is where the parcel starts.
+#
+# Romps puts the uncertainty at some 5 m, that of the measured vapour pressures, for levels down to 230 K. A colder one,
+# from cold or very dry air, is an extrapolation: with Murphy and Koop's vapour pressure it is up to 25 m lower at 220
+# K, and up to 90 m at 180 K. The temperature at `out` tells.
+#
+# Returns BADAL_ERR_INVALID_HUMIDITY for a relative humidity outside (0, 100], BADAL_ERR_INVALID_TEMPERATURE for a
+# temperature outside -43.15 to 56.85 °C, BADAL_ERR_INVALID_PRESSURE for a pressure that is not finite or not above the
+# vapour's, and BADAL_ERR_COMPUTATION where the equation does not settle.
+fn badal_moist_condensation_level(out: *BadalLcl, temp_celsius: f64, humidity_percent: f64, pressure_pa: f64,
+  err: *BadalError): i64 {
+    if ((humidity_percent > 0.0 && humidity_percent <= 100.0) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_HUMIDITY, "{}% is outside (0, 100]", load64(&humidity_percent), 0);
+    }
+    if ((temp_celsius >= _BADAL_ROMPS_LEAST && temp_celsius <= _BADAL_ROMPS_MOST) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_TEMPERATURE, "{} °C is outside -43.15 to 56.85 °C",
+          load64(&temp_celsius), 0);
+    }
+    var of: f64[9];
+    var t: BadalTd;
+    var part: BadalTd;                                   # the vapour's pressure, and then its share of the pressure
+    var v: BadalTd;
+    var w: BadalTd;
+    _badal_kelvin_td(&t, temp_celsius);
+    _badal_td_div(&of + _BADAL_ROMPS_B, _badal_romps(5), &t);
+    _badal_td_div(&v, _badal_romps(5), _badal_romps(6)); # his eq. 4, the vapour pressure at saturation
+    _badal_td_sub(&v, &v, &of + _BADAL_ROMPS_B);
+    _badal_td_div(&w, &t, _badal_romps(6));
+    _badal_td_ln(&w, &w);
+    _badal_td_mul(&w, &w, _badal_romps(4));
+    _badal_td_sub(&v, &v, &w);
+    _badal_td_exp(&v, &v);
+    _badal_td_mul(&v, &v, _badal_romps(7));
+    _badal_td_mul_d(&part, &v, humidity_percent);
+    _badal_td_div_d(&part, &part, 100.0);
+    if (f64_is_finite(pressure_pa) == 0 || _badal_td_lt_d(&part, pressure_pa) == 0) {
+        var text: f64 = _badal_td_round(&part);
+        return _badal_fail(err, BADAL_ERR_INVALID_PRESSURE, "{} Pa must be finite and above the vapor pressure {} Pa",
+          load64(&pressure_pa), load64(&text));
+    }
+    if (humidity_percent == 100.0) {
+        out.pressure_pa = pressure_pa;
+        out.temperature_k = _badal_td_round(&t);
+        out.height_m = 0.0;
+        return BADAL_ERR_NONE;
+    }
+    _badal_td_div_d(&part, &part, pressure_pa);
+    var power: BadalTd;                                  # cp/R of the moist air: that of its two gases, by their shares
+    _badal_td_sub(&w, _badal_romps(3), _badal_romps(2));
+    _badal_td_mul(&w, &w, &part);
+    _badal_td_add(&power, &w, _badal_romps(2));
+    _badal_td_add(&of + _BADAL_ROMPS_A, &power, _badal_romps(4));
+    _badal_td_set(&w, humidity_percent);
+    _badal_td_div_d(&w, &w, 100.0);
+    _badal_td_ln(&of, &w);
+    var s: BadalTd;
+    _badal_td_sub(&w, &of + _BADAL_ROMPS_B, &of + _BADAL_ROMPS_A);           # past the root, for ln(1 + s) < s
+    _badal_td_div(&w, &of, &w);
+    _badal_td_neg(&w, &w);
+    if (_badal_td_root(&s, &_badal_romps_equation, &of, &w, &w) == 0) {
+        return _badal_fail(err, BADAL_ERR_COMPUTATION, "the condensation level's equation did not settle", 0, 0);
+    }
+    _badal_td_ln1p(&w, &s);
+    _badal_td_mul(&w, &w, &power);
+    _badal_td_neg(&w, &w);
+    _badal_td_exp(&w, &w);
+    _badal_td_mul_d(&w, &w, pressure_pa);
+    out.pressure_pa = _badal_td_round(&w);
+    _badal_td_add_d(&w, &s, 1.0);
+    _badal_td_div(&t, &t, &w);
+    out.temperature_k = _badal_td_round(&t);
+    _badal_td_rsub_d(&v, 1.0, &part);                    # cp (T - T_LCL)/g, and 1/R is the gases' by their shares
+    _badal_td_div(&v, &v, _badal_romps(0));
+    _badal_td_div(&w, &part, _badal_romps(1));
+    _badal_td_add(&v, &v, &w);
+    _badal_td_mul(&v, &v, &_BADAL_TD_G);
+    _badal_td_mul(&t, &t, &s);
+    _badal_td_mul(&t, &t, &power);
+    _badal_td_div(&t, &t, &v);
+    out.height_m = _badal_td_round(&t);
+    return BADAL_ERR_NONE;
+}
+
 # ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 # Appends a cloud type as JSON, its name in quotes, to `out`. Returns BADAL_ERR_NONE, BADAL_ERR_INVALID_PARAMETER for a

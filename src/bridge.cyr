@@ -37,7 +37,7 @@ fn badal_wind_at_height(speed_ref_ms: f64, z_ref_m: f64, z_target_m: f64, z0_m: 
 }
 
 # The speed of sound (m/s) at a temperature (°C) and a relative humidity (%), held to [0, 100]: 331.3 + 0.606 T +
-# 0.0124 RH, a line through everyday temperatures.
+# 0.0124 RH, a line through everyday temperatures. badal_moist_speed_of_sound has it from the gas laws.
 #must_use
 fn badal_atmosphere_to_speed_of_sound(temperature_celsius: f64, humidity_percent: f64): f64 {
     var r: BadalTd;
@@ -49,6 +49,30 @@ fn badal_atmosphere_to_speed_of_sound(temperature_celsius: f64, humidity_percent
     _badal_td_add(&r, &r, &w);
     _badal_td_add(&r, &r, &_BADAL_TD_SOUND);
     return _badal_td_round(&r);
+}
+
+# The speed of sound (m/s) in air at a temperature (K), with a vapour pressure and a total pressure (Pa), as in an ideal
+# gas: √(γ R T_v), with badal_moist_virtual_temperature's T_v and γ = (7 + e/P)/(5 + e/P), for the 5 degrees of freedom
+# of dry air's molecules and the 6 of water's. Bohn (1988), eq. 5 and 10. Dry air at 15 °C has the standard atmosphere's
+# 340.294 m/s. At 1 atm and -40 to 60 °C, at a humidity of 50 % and in dry air at 20 °C, it is within 0.07 % of real
+# air's (Gavioso et al., 2025, table 4). A NaN for a temperature below 0 K, a vapour pressure below 0 or above the
+# total, and no pressure.
+#must_use
+fn badal_moist_speed_of_sound(temperature_k: f64, vapor_pressure: f64, total_pressure: f64): f64 {
+    var part: BadalTd;
+    var r: BadalTd;
+    var w: BadalTd;
+    if (temperature_k >= 0.0 && _badal_vapor_part_td(&part, vapor_pressure, total_pressure) == 1) {
+        _badal_moist_virtual_td(&r, temperature_k, &part);
+        _badal_td_mul(&r, &r, &_BADAL_TD_R_AIR);
+        _badal_td_add_d(&w, &part, 7.0);
+        _badal_td_mul(&r, &r, &w);
+        _badal_td_add_d(&w, &part, 5.0);
+        _badal_td_div(&r, &r, &w);
+        _badal_td_sqrt(&r, &r);
+        return _badal_td_round(&r);
+    }
+    return F64_NAN;
 }
 
 # Coefficient k of ISO 9613-1's.

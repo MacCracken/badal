@@ -18,7 +18,8 @@ fn _badal_saturation_td(r: *BadalTd, t: *BadalTd): i64 {
 }
 
 # The saturation vapour pressure over water (Pa) at a temperature (°C): 611.2 e^(17.67 t/(t + 243.5)). Bolton (1980),
-# eq. 10: within 0.1 % from -30 to 35 °C. 0 at and below its pole, -243.5 °C.
+# eq. 10, which gives it 0.1 % from -30 to 35 °C; there it is within 0.2 % of badal_vapor_pressure_over_water. 0 at and
+# below its pole, -243.5 °C.
 #must_use
 fn badal_saturation_vapor_pressure(temp_celsius: f64): f64 {
     var r: BadalTd;
@@ -51,6 +52,138 @@ fn badal_dew_point(temp_celsius: f64, humidity_percent: f64, out): i64 {
     store64(out, load64(&r));
     return 1;
 }
+
+# ── over water and over ice ────────────────────────────────────────────────────────────────────────────────────────
+
+# r = c₀ + c₁/T + c₂ ln T + c₃ T, the form of Murphy and Koop's fits, with the four at `row` and ln T at `log`.
+fn _badal_koop_td(r: *BadalTd, row, t: *BadalTd, log: *BadalTd): i64 {
+    var w: BadalTd;
+    _badal_td_mul(&w, log, row + 48);
+    _badal_td_div(r, row + 24, t);
+    _badal_td_add(r, r, row);
+    _badal_td_add(r, r, &w);
+    _badal_td_mul(&w, t, row + 72);
+    return _badal_td_add(r, r, &w);
+}
+
+# r = ln of the vapour pressure (Pa) over liquid water at T (K). Murphy & Koop (2005), eq. 10: one fit, and past 218.8 K
+# another added to it by a hyperbolic tangent, which is e^2u - 1 over e^2u + 1.
+fn _badal_ln_over_water_td(r: *BadalTd, t: *BadalTd): i64 {
+    var log: BadalTd;
+    var turn: BadalTd;
+    var w: BadalTd;
+    _badal_td_ln(&log, t);
+    _badal_td_sub(&turn, t, &_BADAL_TD_OVER_WATER_TURN + 24);
+    _badal_td_mul(&turn, &turn, &_BADAL_TD_OVER_WATER_TURN);
+    _badal_td_mul_d(&turn, &turn, 2.0);
+    _badal_td_expm1(&turn, &turn);
+    _badal_td_add_d(&w, &turn, 2.0);
+    _badal_td_div(&turn, &turn, &w);
+    _badal_koop_td(&w, &_BADAL_TD_OVER_WATER_SPLICE, t, &log);
+    _badal_td_mul(&turn, &turn, &w);
+    _badal_koop_td(r, &_BADAL_TD_OVER_WATER, t, &log);
+    return _badal_td_add(r, r, &turn);
+}
+
+# Between these (°C), 123 and 332 K, Murphy and Koop's formula over water holds; over ice it does above 110 K, and up to
+# the triple point.
+const _BADAL_WATER_LEAST = -150.15;
+const _BADAL_WATER_MOST = 58.85;
+const _BADAL_ICE_LEAST = -163.15;
+const _BADAL_ICE_MOST = 0.01;
+
+# The saturation vapour pressure over liquid water (Pa) at a temperature (°C), supercooled water below 0 °C. Murphy &
+# Koop (2005), eq. 10, for 123 to 332 K: from -150.15 to 58.85 °C, and a NaN at and past either. It is within 0.05 % of
+# what they fitted it to, which above 0 °C is the international standard's equation (IAPWS). Bolton's formula, in
+# badal_saturation_vapor_pressure, is 0.1 % lower at 20 °C and 0.4 % higher at 50 °C.
+#
+# This is the pressure of vapour alone over the water. Under a bar of air it is some 0.5 % more, which is not counted.
+#must_use
+fn badal_vapor_pressure_over_water(temp_celsius: f64): f64 {
+    if ((temp_celsius > _BADAL_WATER_LEAST && temp_celsius < _BADAL_WATER_MOST) == 0) { return F64_NAN; }
+    var t: BadalTd;
+    var r: BadalTd;
+    _badal_kelvin_td(&t, temp_celsius);
+    _badal_ln_over_water_td(&r, &t);
+    _badal_td_exp(&r, &r);
+    return _badal_td_round(&r);
+}
+
+# The saturation vapour pressure over ice (Pa) at a temperature (°C). Murphy & Koop (2005), eq. 7, above 110 K and up to
+# the triple point, 0.01 °C, where it is that over water: a NaN at and below -163.15 °C and above 0.01 °C. Over ice it
+# is less than over water at the same temperature, by 9 % at -10 °C and by a third at -40 °C, which is why ice grows in
+# a cloud at the drops' cost. Air saturated over water is supersaturated over ice.
+#must_use
+fn badal_vapor_pressure_over_ice(temp_celsius: f64): f64 {
+    if ((temp_celsius > _BADAL_ICE_LEAST && temp_celsius <= _BADAL_ICE_MOST) == 0) { return F64_NAN; }
+    var t: BadalTd;
+    var log: BadalTd;
+    var r: BadalTd;
+    _badal_kelvin_td(&t, temp_celsius);
+    _badal_td_ln(&log, &t);
+    _badal_koop_td(&r, &_BADAL_TD_OVER_ICE, &t, &log);
+    _badal_td_exp(&r, &r);
+    return _badal_td_round(&r);
+}
+
+# The equation of the frost point, for how far u it is over 110 K, and its derivative at out + 24: ln of the vapour
+# pressure over ice there, less that of the air's vapour, at `of`.
+fn _badal_frost_equation(of: *BadalTd, u: *BadalTd, out): i64 {
+    var t: BadalTd;
+    var w: BadalTd;
+    _badal_td_add_d(&t, u, 110.0);
+    _badal_td_ln(&w, &t);
+    _badal_koop_td(out, &_BADAL_TD_OVER_ICE, &t, &w);
+    _badal_td_sub(out, out, of);
+    var slope: *BadalTd = _badal_td_at(out, 24);         # (c₂ - c₁/T)/T + c₃
+    _badal_td_div(&w, &_BADAL_TD_OVER_ICE + 24, &t);
+    _badal_td_sub(&w, &_BADAL_TD_OVER_ICE + 48, &w);
+    _badal_td_div(&w, &w, &t);
+    return _badal_td_add(slope, &w, &_BADAL_TD_OVER_ICE + 72);
+}
+
+# Puts the frost point (°C) at `out`: the temperature to which this air has to be cooled for hoarfrost, where the vapour
+# pressure over ice is the air's. The relative humidity (%) is over liquid water at any temperature, as WMO defines it
+# and hygrometers report it, so that below 0 °C the frost point is above the dew point, and in air near saturation above
+# the temperature itself: ice grows in it. By badal_vapor_pressure_over_water and badal_vapor_pressure_over_ice. Returns
+# 1, or 0 with `out` as it was where there is none: for a humidity not in (0, 100], a temperature that is not between
+# -150.15 and 58.85 °C, air with more vapour than ice has at its triple point, 611.657 Pa, which has a dew point above
+# 0.01 °C and no frost point, and air so dry that its own would be at or below 110 K.
+fn badal_frost_point(temp_celsius: f64, humidity_percent: f64, out): i64 {
+    if ((humidity_percent > 0.0 && humidity_percent <= 100.0) == 0) { return 0; }
+    if ((temp_celsius > _BADAL_WATER_LEAST && temp_celsius < _BADAL_WATER_MOST) == 0) { return 0; }
+    var t: BadalTd;
+    var vapour: BadalTd;                                 # ln of the air's vapour pressure
+    var most: BadalTd;
+    var w: BadalTd;
+    var got: f64[6];
+    _badal_kelvin_td(&t, temp_celsius);
+    _badal_ln_over_water_td(&vapour, &t);
+    _badal_td_set(&w, humidity_percent);
+    _badal_td_div_d(&w, &w, 100.0);
+    _badal_td_ln(&w, &w);
+    _badal_td_add(&vapour, &vapour, &w);
+    _badal_td_set(&w, 0.0);
+    _badal_frost_equation(&vapour, &w, &got);
+    if ((got[0] < 0.0) == 0) { return 0; }
+    _badal_td_add_d(&most, &_BADAL_TD_ROMPS + 144, -110.0);
+    _badal_frost_equation(&vapour, &most, &got);
+    if (got[0] < 0.0) { return 0; }
+    _badal_td_mul(&w, &vapour, &_BADAL_TD_FROST_START);  # Murphy and Koop's own fit to the root, to 0.06 K
+    _badal_td_add(&w, &w, &_BADAL_TD_FROST_START + 24);
+    _badal_td_sub(&t, &_BADAL_TD_FROST_START + 48, &vapour);
+    _badal_td_div(&t, &w, &t);
+    _badal_td_add_d(&t, &t, -110.0);
+    if (_badal_td_lt(&t, &most) == 0 || (t.h > 0.0) == 0) { _badal_td_mul_d(&t, &most, 0.5); }
+    if (_badal_td_root(&t, &_badal_frost_equation, &vapour, &most, &t) == 0) { return 0; }
+    _badal_td_add_d(&t, &t, 110.0);
+    _badal_td_sub(&t, &t, &_BADAL_TD_KELVIN);
+    var r: f64 = _badal_td_round(&t);
+    store64(out, load64(&r));
+    return 1;
+}
+
+# ── vapour in the air ───────────────────────────────────────────────────────────────────────────────────────────────
 
 # r = 0.622 e/(P - part e/500), as 311 e/(500 P - part e): products of whole numbers, which are exact, so that a
 # denominator of 0 is 0. There it is +∞ for an e above 0, and past it a NaN.

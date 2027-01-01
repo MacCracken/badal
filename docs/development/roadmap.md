@@ -84,6 +84,8 @@ Small, and standing on nothing above:
 
 - [ ] A dew point over water by Murphy & Koop's formula, to go with `badal_frost_point`: `badal_dew_point` is Bolton's (moisture)
 - [ ] The level at which rising air is saturated over ice: Romps (2017), eq. 23 (cloud)
+- [ ] Clouds with a top and a density, for pictures and for their shadows: asked for by kiran, for its 2.8.0
+  ([request](issues/2026-12-31-clouds-have-no-tops-and-no-density.md)) (cloud, soorat)
 - [ ] Wind chill in winds up to 3 mph, by Environment Canada's second equation; its limits are to be checked at the source (wind)
 - [ ] A run on aarch64 and Windows hardware, and on macOS: so far qemu and wine have stood in for the first two
 - [ ] What the [audit](../audit/2026-12-23-audit.md) of 2.0.0 left open: planted faults as a test of the gates themselves, and the sources that could not be opened

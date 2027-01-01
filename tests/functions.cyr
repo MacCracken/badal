@@ -797,6 +797,101 @@ fn add_moist() {
     return 0;
 }
 
+# ── clouds as bodies ────────────────────────────────────────────────────────────────────────────────────────────────
+
+fn w_thickness_range(a, out): i64 {
+    var thin, thick = badal_cloud_type_typical_thickness_range(whole(a));
+    put(out, 0, thin);
+    return put(out, 1, thick);
+}
+fn w_cloud_profile(a, out): i64 { return put(out, 0, badal_cloud_type_profile(whole(a), load64(a + 8))); }
+fn w_type_extinction(a, out): i64 { return put(out, 0, badal_cloud_type_extinction(whole(a))); }
+fn w_cloud_extinction(a, out): i64 { return put(out, 0, badal_cloud_extinction(whole(a), load64(a + 8), load64(a + 16),
+        load64(a + 24))); }
+fn w_mean_extinction(a, out): i64 { return put(out, 0, badal_cloud_mean_extinction(whole(a), load64(a + 8), load64(a
+          + 16))); }
+fn w_cloud_depth(a, out): i64 { return put(out, 0, badal_cloud_optical_depth(whole(a), load64(a + 8), load64(a + 16),
+        load64(a + 24))); }
+
+# A map of 3 by 2 cells from the first nine arguments: the cells, where the first one is, and how far apart they are.
+var cover_cells: i64[3];
+fn map_of(m: *BadalCloudCoverageMap, a): i64 {
+    badal_cloud_coverage_map_init(m, 0);
+    var k = 0;
+    while (k < 6) {
+        var c: f32 = single(a, k);
+        store32(&cover_cells + 4 * k, load32(&c));
+        k = k + 1;
+    }
+    m.coverage.ptr = &cover_cells;
+    m.coverage.len = 6;
+    m.nx = 3;
+    m.ny = 2;
+    m.origin_x = single(a, 6);
+    m.origin_z = single(a, 7);
+    m.spacing = single(a, 8);
+    return 0;
+}
+fn w_cover_at(a, out): i64 {
+    var m: BadalCloudCoverageMap;
+    map_of(&m, a);
+    return put(out, 0, badal_cloud_coverage_map_at(&m, load64(a + 72), load64(a + 80), load64(a + 88), load64(a + 96)));
+}
+
+# A layer's base, top and type are arguments 13 to 15. With a last one that is not 0 the layer has a cover of its own,
+# the first cell's, and no map.
+fn w_layer_depth(a, out): i64 {
+    var m: BadalCloudCoverageMap;
+    var layer: BadalCloudLayer;
+    var from = &m;
+    map_of(&m, a);
+    layer.base_altitude_m = single(a, 13);
+    layer.top_altitude_m = single(a, 14);
+    layer.coverage = single(a, 0);
+    layer.cloud_type = whole(a + 120);
+    var own: f64 = load64(a + 160);
+    if (own != 0.0) { from = 0; }
+    return put(out, 0, badal_cloud_layer_optical_depth(&layer, from, load64(a + 72), load64(a + 128), load64(a + 80),
+        load64(a + 88), load64(a + 96), load64(a + 136), load64(a + 144), load64(a + 152)));
+}
+
+fn add_clouds() {
+    add("badal_cloud_type_typical_thickness_range", &w_thickness_range, 0);
+    add("badal_cloud_type_extinction", &w_type_extinction, 0);
+    add("badal_cloud_type_profile", &w_cloud_profile, 0);
+    add("badal_cloud_extinction", &w_cloud_extinction, 0);
+    add("badal_cloud_mean_extinction", &w_mean_extinction, 0);
+    add("badal_cloud_optical_depth", &w_cloud_depth, 0);
+    add("badal_cloud_coverage_map_at", &w_cover_at, 0);
+    add("badal_cloud_layer_optical_depth", &w_layer_depth, 0);
+    return 0;
+}
+
+# ── the upper air ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+# A result holds five numbers, so the sixth gas, hydrogen, has a name of its own.
+fn w_composition(a, out): i64 {
+    var c: BadalUs76Composition;
+    var e = badal_us76_composition(&c, load64(a), 0);
+    if (e == 0) { memcpy(out, &c, 40); }
+    return e;
+}
+fn w_composition_hydrogen(a, out): i64 {
+    var c: BadalUs76Composition;
+    var e = badal_us76_composition(&c, load64(a), 0);
+    if (e == 0) { put(out, 0, c.h); }
+    return e;
+}
+
+fn add_upper() {
+    add("badal_us76_temperature", &badal_us76_temperature, 1);
+    add("badal_us76_pressure", &badal_us76_pressure, 1);
+    add("badal_us76_density", &badal_us76_density, 1);
+    add("badal_us76_composition", &w_composition, 0);
+    add("badal_us76_composition_hydrogen", &w_composition_hydrogen, 0);
+    return 0;
+}
+
 # Fills the table. New ones go last: the numbers that tests/bits.tcyr draws for a function go by its place.
 fn add_all() {
     add_td();
@@ -809,5 +904,7 @@ fn add_all() {
     add_life();
     add_sun_by_date();
     add_moist();
+    add_clouds();
+    add_upper();
     return 0;
 }

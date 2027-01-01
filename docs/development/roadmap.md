@@ -10,21 +10,12 @@ What is left to do, by release. What is done is in the [changelog](../../CHANGEL
 
 | Release | Theme | Stands on |
 |---|---|---|
-| [2.3.x](#23x--the-upper-air) | The upper air, to 1000 km | |
 | [2.4.x](#24x--soundings-and-storms) | Soundings and storms | |
 | [2.5.x](#25x--rain-snow-and-fog) | Rain, snow and fog | 2.4.x |
 | [2.6.x](#26x--the-sun-and-the-sky) | The sun and the sky | |
 | [2.7.x](#27x--the-ground-and-the-winds-it-makes) | The ground and the winds it makes | 2.6.x |
 | [2.8.x](#28x--weather-in-pravashs-grids) | Weather in pravash's grids | |
 | [2.x.x](#2xx--with-any-release) | With any release | |
-
-## 2.3.x — The upper air
-
-- [ ] US76's upper atmosphere, from 86 to 1000 km: temperature, density, pressure and composition (atmosphere)
-
-falak's roadmap waits for it, for the drag on a low orbit and how long the orbit lasts, and pavan's has the same item. badal keeps the temperature of 84.852 km above that
-height, which gives 1.5e-14 kg/m³ at 200 km and 5e-29 at 400: no orbit would feel it. How the new functions join `badal_standard_density` and its neighbours, which have
-an answer up there today, is to be decided first.
 
 ## 2.4.x — Soundings and storms
 
@@ -84,8 +75,6 @@ Small, and standing on nothing above:
 
 - [ ] A dew point over water by Murphy & Koop's formula, to go with `badal_frost_point`: `badal_dew_point` is Bolton's (moisture)
 - [ ] The level at which rising air is saturated over ice: Romps (2017), eq. 23 (cloud)
-- [ ] Clouds with a top and a density, for pictures and for their shadows: asked for by kiran, for its 2.8.0
-  ([request](issues/2026-12-31-clouds-have-no-tops-and-no-density.md)) (cloud, soorat)
 - [ ] Wind chill in winds up to 3 mph, by Environment Canada's second equation; its limits are to be checked at the source (wind)
 - [ ] A run on aarch64 and Windows hardware, and on macOS: so far qemu and wine have stood in for the first two
 - [ ] What the [audit](../audit/2026-12-23-audit.md) of 2.0.0 left open: planted faults as a test of the gates themselves, and the sources that could not be opened

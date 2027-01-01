@@ -1,6 +1,7 @@
 # Clouds have no tops, and no density at a point
 
-**Status:** open, a request for later. The maintainer decided on 2026-12-31 that volumetric clouds get no library of their own; this is badal's part.
+**Status:** ✅ **CLOSED in 2.3.0** (2027-01-01); what came of each point is at the end. The maintainer decided on 2026-12-31 that volumetric
+clouds get no library of their own; this is badal's part.
 **Placement:** `src/cloud.cyr`, `src/soorat.cyr`.
 **Discovered:** 2026-12-31, from kiran, while planning clouds that one sees.
 **Severity:** Low. Nothing is wrong, and nothing waits for it today.
@@ -40,3 +41,18 @@ Where the numbers may come from: the WMO's International Cloud Atlas for the typ
 the extinction, 3 LWC / (2 ρ r). These are leads, not citations: none of them has been read for this request.
 
 **What it must not do:** change the bits of the map from a seed.
+
+## What came of it
+
+The model, its sources and its table are in [math.md](../../../architecture/math.md#clouds-as-bodies-density-and-shadow), the choices in
+[ADR 007](../../../adr/007-clouds-as-bodies.md), and the recipe in the [bridges guide](../../../guides/bridges.md#clouds-in-the-sky-and-on-the-ground-kiran-soorat).
+
+1. `badal_cloud_type_typical_thickness_range(type)`, in metres.
+2. `badal_cloud_type_profile(type, height_share)`, 0 to 1.
+3. `badal_cloud_extinction(type, cover, height_share, noise)` in 1/m. Without a noise `badal_cloud_mean_extinction`, which is exactly the mean over an evenly
+   spread one. `badal_cloud_type_extinction(type)` is the extinction inside the cloud.
+4. `badal_cloud_optical_depth(type, thickness, cover, zenith)`, and for a place under a map and a sun anywhere in the sky `badal_cloud_layer_optical_depth`.
+5. `badal_cloud_coverage_map_at(map, x, z, drift_x, drift_z)`: the drift in metres is the caller's, and the map has no edge.
+
+The maps from a seed have the bits that they had. The leads were followed: the thicknesses are the Atlas's where it has any, and the extinctions are published ones at
+0.55 µm, so that no 3 LWC/(2 ρ r) had to be worked out.

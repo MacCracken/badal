@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2027-01-01
+
+Two things above the ground: clouds with a top, a density and a shadow, which kiran asked for, and the air from 86 to 1000 km. Every function of 2.2.0 is there and gives the same
+bits, and so do the cloud maps from a seed. A program changes its tag and nothing else. The formulas, tables and sources are in
+[math.md](docs/architecture/math.md#clouds-as-bodies-density-and-shadow).
+
+### Added
+- **cloud**: how thick each of the ten types usually is, `badal_cloud_type_typical_thickness_range`, and how it is filled from its base to its top, `badal_cloud_type_profile`: a sheet, a dome, rolls, a
+  wisp, or an anvil on a tower.
+- **cloud**: the density of a cloud at a point as its extinction in 1/m, `badal_cloud_extinction(kind, cover, height_share, noise)`, with a noise of the caller's. Over a noise that is spread evenly its mean is exactly
+  `badal_cloud_mean_extinction`, for a program that has none: so a game and its picture have the same clouds. `badal_cloud_type_extinction` is the one inside a cloud: 0.128 1/m for a cumulus, 0.00013 for a cirrus.
+  A shader needs clamps and polynomials for it, and nothing else ([ADR 007](docs/adr/007-clouds-as-bodies.md)).
+- **cloud**: `badal_cloud_optical_depth(kind, thickness_m, cover, zenith_rad)`, what the direct light of the sun passes, by type and thickness, where a layer of `badal_cloud_field_single_layer` has 5 times the cover.
+- **soorat**: `badal_cloud_coverage_map_at(map, x, z, drift_x, drift_z)`, the cover over a place when the wind has moved the clouds by so many metres. The map goes on past its edges as its mirror image.
+- **soorat**: `badal_cloud_layer_optical_depth`, the same depth from a place on the ground, on a hill or inside the cloud to a sun anywhere in the sky, through a map in the wind.
+- **upper** (new module, in the core): `badal_us76_temperature`, `badal_us76_pressure`, `badal_us76_density` and `badal_us76_composition`, the U.S. Standard Atmosphere, 1976, by geometric height from the ground to 1000 km.
+  Below 86 km they are the standard atmosphere that badal has; from there on N₂, O, O₂, Ar, He and H part by their masses. At 200 km the density is 2.54e-10 kg/m³, where `badal_standard_density` has
+  1.5e-14 ([ADR 008](docs/adr/008-the-upper-air.md)).
+- **docs**: recipes for a low orbit and for clouds in the [guide](docs/guides/bridges.md), and an example, [clouds.cyr](docs/examples/clouds.cyr), which the gates build and compare on three targets.
+- **oracle**: `truth_cloud.cpp` and `truth_upper.cpp`. The second solves the standard's equations by an extrapolated midpoint rule, where `constants.py`, which writes the library's numbers, has Taylor series and closed forms.
+- **tests**: `bodies.tcyr`; `upper.tcyr`, which holds the upper air to 54 numbers of the standard's table I and 66 of its table VIII.
+- **benches**: thirteen, for the new functions.
+
+### Changed
+- A program without `dce`, or for aarch64 or Windows, whose builds keep what is not called, grows by the new functions and by some 24 KB of their numbers.
+- **atmosphere**: the comments of `badal_standard_temperature`, `badal_standard_pressure` and `badal_standard_density` say what they do above 84.852 km, and name the functions that have the air up there.
+
+### Performance
+- The functions of 2.2.0 take the time they took: over eight turns of each release, one after the other on x86_64 on a busy machine, the least times of the 70 benches above 10 ns differ by 0.3 % in the median. Their code and their bits are the same.
+- New, a call, on the same busy machine, which took twice as long for everything as on the day of 2.2.0: `badal_us76_density` 32 to 39 µs, `badal_us76_pressure` and
+  `badal_us76_composition` 37 µs, `badal_us76_temperature` 4.3 µs, `badal_cloud_type_profile` 0.56 µs, `badal_cloud_mean_extinction` 1.1 µs, `badal_cloud_extinction` 2.1 µs,
+  `badal_cloud_coverage_map_at` 6.5 µs, `badal_cloud_optical_depth` 11 µs, `badal_cloud_layer_optical_depth` 19 µs. [The table](docs/benchmarks-rust-v-cyrius.md) has all of them.
 ## [2.2.0] - 2026-12-24
 
 Moist air: a better model beside each of the simple ones, under a name of its own ([ADR 003](docs/adr/003-accuracy-over-parity.md)). Every function of 2.1.0 is

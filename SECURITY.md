@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 2.2.x   | Yes       |
-| 2.0.x, 2.1.x | No: a program takes 2.2 by its tag alone |
+| 2.3.x   | Yes       |
+| 2.0.x to 2.2.x | No: a program takes 2.3 by its tag alone |
 | 1.x (the Rust crate) | No |
 
 ## Scope

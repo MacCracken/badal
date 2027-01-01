@@ -27,3 +27,5 @@ Decisions about badal — what we chose, the context, and the consequences we ac
 | [004](004-triple-double-evaluation.md) | Evaluate in triple-double and round once |
 | [005](005-hisab-as-the-math-layer.md) | hisab is the math layer, and its f64 solvers wait for more precision |
 | [006](006-bridges.md) | Bridges: plain numbers in the core, a bundle where a partner's record changes |
+| [007](007-clouds-as-bodies.md) | Clouds as bodies: one formula for the picture and the game |
+| [008](008-the-upper-air.md) | The upper air: new functions by geometric height, beside the old ones |

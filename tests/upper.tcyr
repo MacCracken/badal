@@ -1,0 +1,194 @@
+# upper.tcyr — the air from 86 to 1000 km, held to the tables that the U.S. Standard Atmosphere, 1976, prints, and to
+# itself: the gases to the pressure and the density, and each stretch to the next.
+
+include "tests/library.cyr"
+include "tests/check.cyr"
+
+# Table I, geometric altitude: the height (m), the temperature (K), the pressure (hPa) and the density (kg/m³).
+var printed: f64[72] = {
+    86000.0, 186.87, 0.0037338, 0.000006958,
+    90000.0, 186.87, 0.0018359, 0.000003416,
+    93000.0, 187.25, 0.0010801, 0.000002000,
+    97000.0, 190.40, 0.00053571, 0.0000009685,
+    100000.0, 195.08, 0.00032011, 0.0000005604,
+    105000.0, 208.84, 0.00014477, 0.0000002325,
+    109000.0, 230.33, 0.000081142, 0.0000001161,
+    110000.0, 240.00, 0.000071042, 0.00000009708,
+    114000.0, 288.00, 0.000044473, 0.00000004975,
+    120000.0, 360.00, 0.000025382, 0.00000002222,
+    130000.0, 469.27, 0.000012505, 0.000000008152,
+    150000.0, 634.39, 0.0000045422, 0.000000002076,
+    170000.0, 747.57, 0.0000021210, 0.0000000007815,
+    200000.0, 854.56, 0.00000084736, 0.0000000002541,
+    229000.0, 914.24, 0.00000040230, 0.0000000001058,
+    850000.0, 1000.00, 0.00000000013415, 0.000000000000007824,
+    920000.0, 1000.00, 0.00000000010054, 0.000000000000005170,
+    1000000.0, 1000.00, 0.000000000075138, 0.000000000000003561
+};
+
+# Table VIII: the height (m), and the number densities of N2, O, O2, Ar, He and H (1/m³), each in units of 1e10.
+var gases: f64[77] = {
+    86000.0, 11300000000.0, 8600000.0, 3031000000.0, 135100000.0, 75820.0, 0.0,
+    90000.0, 5547000000.0, 24430000.0, 1479000000.0, 65740000.0, 39760.0, 0.0,
+    97000.0, 1581000000.0, 45000000.0, 394300000.0, 17460000.0, 15530.0, 0.0,
+    100000.0, 921000000.0, 42980000.0, 215100000.0, 9501000.0, 11330.0, 0.0,
+    105000.0, 388300000.0, 34060000.0, 76450000.0, 3299000.0, 7633.0, 0.0,
+    110000.0, 164100000.0, 23030000.0, 26210000.0, 1046000.0, 5821.0, 0.0,
+    115000.0, 72540000.0, 14280000.0, 9646000.0, 338600.0, 4648.0, 0.0,
+    149000.0, 3320000.0, 1852000.0, 294300.0, 5428.0, 2135.0, 0.0,
+    250000.0, 48260.0, 138800.0, 2482.0, 15.46, 969.0, 12.10,
+    300000.0, 9593.0, 54330.0, 394.2, 1.568, 756.6, 10.49,
+    1000000.0, 0.00004626, 0.9562, 0.0000001251, 0.000000000002188, 48.50, 4.967
+};
+
+# Asserts a number against one of four digits or five that the standard prints: half of the last one, and 1 in 10,000
+# for what its program of 1976 lost in its sums.
+fn prints(got: f64, want: f64, digits: f64, what: cstring): i64 {
+    if (want == 0.0) { return same(got, 0.0, what); }
+    return assert(f64_abs(got / want - 1.0) < 5.0 / digits + 0.0001, what);
+}
+
+fn tables() {
+    test_group("the standard's tables");
+    var k = 0;
+    while (k < 18) {
+        var z: f64 = printed[4 * k];
+        near(badal_us76_temperature(z), printed[4 * k + 1], 0.0051, "a temperature of table I");
+        prints(badal_us76_pressure(z) / 100.0, printed[4 * k + 2], 50000.0, "a pressure of table I");
+        prints(badal_us76_density(z), printed[4 * k + 3], 10000.0, "a density of table I");
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 11) {
+        var c: BadalUs76Composition;
+        assert_eq(badal_us76_composition(&c, gases[7 * k], err), BADAL_ERR_NONE, "a row of table VIII");
+        var unit: f64 = 10000000000.0;
+        prints(c.n2 / unit, gases[7 * k + 1], 10000.0, "N2");
+        prints(c.o / unit, gases[7 * k + 2], 10000.0, "O");
+        prints(c.o2 / unit, gases[7 * k + 3], 10000.0, "O2");
+        prints(c.ar / unit, gases[7 * k + 4], 10000.0, "Ar");
+        prints(c.he / unit, gases[7 * k + 5], 10000.0, "He");
+        prints(c.h / unit, gases[7 * k + 6], 10000.0, "H");
+        k = k + 1;
+    }
+    near(badal_us76_temperature(500000.0), 999.2356, 0.00005, "T11, which the standard prints to seven digits");
+}
+
+# What the temperature, the pressure and the density are at a height, by the composition: n k T and n M/N_A.
+fn sums() {
+    test_group("the gases make the air");
+    var z: f64 = 0.0;
+    var bad = 0;
+    while (z < 1000001.0) {
+        var c: BadalUs76Composition;
+        badal_us76_composition(&c, z, 0);
+        var all: f64 = c.n2 + c.o + c.o2 + c.ar + c.he + c.h;
+        var mass: f64 = 28.0134 * c.n2 + 15.9994 * c.o + 31.9988 * c.o2 + 39.948 * c.ar + 4.0026 * c.he + 1.00797 * c.h;
+        var t: f64 = badal_us76_temperature(z);
+        var off: f64 = 0.00000000000001;
+        if (z < 86000.0) { off = 0.0005; }               # the mixed air has a little of other gases, too
+        var p: f64 = all / 602216900000000000000000000.0 * 8314.32 * t;
+        var rho: f64 = mass / 602216900000000000000000000.0;
+        if ((f64_abs(p / badal_us76_pressure(z) - 1.0) < off) == 0) { bad = bad + 1; }
+        if ((f64_abs(rho / badal_us76_density(z) - 1.0) < off) == 0) { bad = bad + 1; }
+        z = z + 1234.5;
+    }
+    assert_eq(bad, 0, "their pressures and their masses add up, from the ground to 1000 km");
+}
+
+# The heights (m) at which a formula, or a stretch of the polynomials, gives way to the next.
+var seams: f64[17] = {
+    91000.0, 95000.0, 97000.0, 100000.0, 106500.0, 109000.0, 110000.0, 113125.0, 114312.5, 114875.0, 120000.0,
+    150000.0, 180000.0, 230000.0, 320000.0, 500000.0, 999999.0
+};
+
+fn smooth() {
+    test_group("from one stretch to the next");
+    var k = 0;
+    while (k < 17) {
+        var z: f64 = seams[k];
+        var above: f64 = z + 0.0000001;
+        near(badal_us76_density(above) / badal_us76_density(z), 1.0, 0.0000003, "the density has no step");
+        near(badal_us76_pressure(above) / badal_us76_pressure(z), 1.0, 0.00001, "nor has the pressure");
+        near(badal_us76_temperature(above), badal_us76_temperature(z), 0.000000002, "nor the temperature");
+        var a: BadalUs76Composition;
+        var b: BadalUs76Composition;
+        badal_us76_composition(&a, z, 0);
+        badal_us76_composition(&b, above, 0);
+        near(b.o / a.o, 1.0, 0.0000000001, "nor atomic oxygen");
+        near(b.he / a.he, 1.0, 0.0000000001, "nor helium");
+        k = k + 1;
+    }
+    var bad = 0;
+    var z: f64 = 0.0;
+    while (z < 1000000.0) {
+        if (badal_us76_density(z + 500.0) >= badal_us76_density(z)) { bad = bad + 1; }
+        if (badal_us76_pressure(z + 500.0) >= badal_us76_pressure(z)) { bad = bad + 1; }
+        z = z + 500.0;
+    }
+    assert_eq(bad, 0, "both only fall, all the way up");
+}
+
+fn below() {
+    test_group("below 86 km");
+    var z: f64 = -4000.0;
+    while (z < 86000.0) {
+        var h: f64 = badal_geopotential_altitude(z);
+        near(badal_us76_temperature(z), badal_standard_temperature(h), 0.000000000001, "the standard temperature");
+        near(badal_us76_pressure(z) / badal_standard_pressure(h), 1.0, 0.00000000000001, "the standard pressure");
+        near(badal_us76_density(z) / badal_standard_density(h), 1.0, 0.00000000000001, "the standard density");
+        z = z + 9000.0;
+    }
+    same(badal_us76_temperature(0.0), 288.15, "15 °C on the ground");
+    same(badal_us76_pressure(0.0), 101325.0, "... and 1013.25 hPa");
+    var under: f64 = 85999.99;
+    near(badal_us76_temperature(under) - badal_us76_temperature(86000.0), 0.0787, 0.0001, "the step of 86 km: 0.08 K");
+    near(badal_us76_pressure(under) / badal_us76_pressure(86000.0), 1.0, 0.00002,
+      "... 1 part in 50,000 of the pressure");
+    near(badal_us76_density(under) / badal_us76_density(86000.0), 1.0, 0.00002, "... and of the density");
+    var c: BadalUs76Composition;
+    badal_us76_composition(&c, 50000.0, 0);
+    near(c.n2 / c.o2, 3.7275869, 0.0000001, "nitrogen and oxygen as at sea level");
+    assert(c.o == 0.0 && c.h == 0.0, "no atomic oxygen and no hydrogen");
+    badal_us76_composition(&c, 149999.0, 0);
+    same(c.h, 0.0, "none of it below 150 km");
+    badal_us76_composition(&c, 150000.0, 0);
+    near(c.h / 376746058312.37, 1.0, 0.000000001, "... and from there on there is");
+}
+
+fn ends() {
+    test_group("where the standard ends");
+    var c: BadalUs76Composition;
+    var was: BadalUs76Composition;
+    badal_us76_composition(&c, 300000.0, 0);
+    badal_us76_composition(&was, 300000.0, 0);
+    is_nan(badal_us76_temperature(1000000.1), "no temperature above 1000 km");
+    is_nan(badal_us76_pressure(1000000.1), "no pressure");
+    is_nan(badal_us76_density(1000000.1), "no density");
+    assert_eq(badal_us76_composition(&c, 1000000.5, err), BADAL_ERR_INVALID_ALTITUDE, "no composition");
+    assert_eq(badal_error_display(err, text), BADAL_ERR_NONE, "... written");
+    reads("invalid altitude: 1000000.5 m is not a height of the standard, which ends at 1000 km", "... and the reason");
+    is_nan(badal_us76_density(F64_NAN), "nor for a NaN");
+    is_nan(badal_us76_density(F64_POS_INF), "nor at an infinite height");
+    is_nan(badal_us76_density(-6356766.0), "nor at the centre of the Earth");
+    assert_eq(badal_us76_composition(&c, F64_NAN, 0), BADAL_ERR_INVALID_ALTITUDE, "a NaN has no composition");
+    assert(memeq(&c, &was, sizeof(BadalUs76Composition)) == 1, "what is refused changes nothing");
+    less(0.0, badal_us76_density(1000000.0), "1000 km itself has air");
+    var old: f64 = badal_standard_density(badal_geopotential_altitude(200000.0));
+    near(old * 100000000000000.0, 1.5, 0.05, "badal_standard_density stays as it was");
+    near(badal_us76_density(200000.0) / old, 16500.0, 50.0, "... 16,500 times too thin at 200 km");
+}
+
+fn main(): i64 {
+    begin();
+    var live = fl_live_count();
+    tables();
+    sums();
+    smooth();
+    below();
+    ends();
+    return finish(live);
+}
+
+var status = main();
+sys_exit_group(status);

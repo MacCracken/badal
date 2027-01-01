@@ -8,7 +8,7 @@
 include "tests/functions.cyr"
 include "lib/assert.cyr"
 
-const DIGEST = -7120130356915413590;
+const DIGEST = 4974154752932369156;
 const ROWS = 200;                                         # for each function
 
 var state = 0x2545F4914F6CDD1D;
@@ -51,6 +51,13 @@ fn counted(name: cstring): (i64, i64, i64) {
     if (streq(name, "badal_extraterrestrial_radiation_daily") == 1) { return (1, 65536, 0); }
     if (streq(name, "badal_clear_sky_insolation_daily") == 1) { return (1, 65536, 0); }
     if (streq(name, "badal_cloud_coverage_map_from_noise") == 1) { return (5, 1000000, 0); }
+    if (streq(name, "badal_cloud_type_typical_thickness_range") == 1) { return (0, 12, -1); }
+    if (streq(name, "badal_cloud_type_extinction") == 1) { return (0, 12, -1); }
+    if (streq(name, "badal_cloud_type_profile") == 1) { return (0, 12, -1); }
+    if (streq(name, "badal_cloud_extinction") == 1) { return (0, 12, -1); }
+    if (streq(name, "badal_cloud_mean_extinction") == 1) { return (0, 12, -1); }
+    if (streq(name, "badal_cloud_optical_depth") == 1) { return (0, 12, -1); }
+    if (streq(name, "badal_cloud_layer_optical_depth") == 1) { return (15, 12, -1); }
     if (streq(name, "badal_wind_vector_field_add_turbulence") == 1) { return (8, 1000000, 0); }
     return (-1, 1, 0);
 }
@@ -60,8 +67,8 @@ fn load64_of(x: f64): i64 { return load64(&x); }
 
 # What each argument of a function that refuses most numbers has to be, a letter each: k a temperature in kelvin, c one
 # in °C, p a pressure, r a percentage, d a dew point in kelvin, l and t the 13 pressures and temperatures of a sounding,
-# n a count, o a number above 0, s a share of 1, j a Julian date that badal_sun_at has a sun for, and a dot anything.
-# Empty for one that refuses little.
+# n a count, o a number above 0, s a share of 1, j a Julian date that badal_sun_at has a sun for, h a height up to 1000
+# km, and a dot anything. Empty for one that refuses little.
 fn kinds(name: cstring): cstring {
     if (streq(name, "badal_sounding_cape_cin") == 1) { return ".dlllllllllllllttttttttttttt"; }
     if (streq(name, "badal_atmospheric_state_new") == 1) { return "kpr."; }
@@ -96,6 +103,13 @@ fn kinds(name: cstring): cstring {
     if (memeq(name, "badal_sun_at", 12) == 1) { return "j"; }
     if (memeq(name, "badal_sun_position", 18) == 1) { return "j.."; }
     if (memeq(name, "badal_sun_irradiance", 20) == 1) { return "j..."; }
+    if (streq(name, "badal_cloud_type_profile") == 1) { return ".s"; }
+    if (streq(name, "badal_cloud_extinction") == 1) { return ".sss"; }
+    if (streq(name, "badal_cloud_mean_extinction") == 1) { return ".ss"; }
+    if (streq(name, "badal_cloud_optical_depth") == 1) { return ".oss"; }
+    if (streq(name, "badal_cloud_coverage_map_at") == 1) { return "ssssss..o...."; }
+    if (streq(name, "badal_cloud_layer_optical_depth") == 1) { return "ssssss..o....oo.o.s.."; }
+    if (memeq(name, "badal_us76_", 11) == 1) { return "h"; }
     return "";
 }
 
@@ -121,6 +135,7 @@ fn fit(kind, was, any): i64 {
     if (kind == 114) { return between(0.0, 100.0); }                                             # r
     if (kind == 115) { return between(0.0, 1.0); }                                               # s
     if (kind == 106) { return between(1721045.0, 3182045.0); }                                   # j
+    if (kind == 104) { return between(0.0, 1000000.0); }                                         # h
     return between(0.1, 1000.0);                                                                 # o
 }
 

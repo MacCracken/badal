@@ -40,6 +40,70 @@ Geometric ↔ geopotential: h = r₀ z / (r₀ + z), r₀ = 6 356 766 m.
 
 Source: ICAO Doc 7488/3; U.S. Standard Atmosphere, 1976 (NOAA/NASA/USAF).
 
+### The Air from 86 to 1000 km — U.S. Standard Atmosphere, 1976
+`badal_us76_temperature`, `_pressure`, `_density` and `_composition` take the **geometric** height Z. Below 86 km they are the
+standard atmosphere above at h = r₀Z/(r₀ + Z); from 86 km on the standard's part 1, equations 6 to 8 and 25 to 42, with Z in km here.
+
+The kinetic temperature (eq. 25, 27, 29, 31):
+
+| Z (km) | T (K) |
+|---|---|
+| 86–91 | 186.8673 |
+| 91–110 | T_c + A √(1 − ((Z − 91)/a)²): T_c = 263.1905, A = −76.3232, a = −19.9429 |
+| 110–120 | 240 + 12 (Z − 110) |
+| 120–1000 | 1000 − 640 e^(−λξ), ξ = (Z − 120)(r₀ + 120)/(r₀ + Z), λ = 12/640 |
+
+T_c, A and a are worked out from the standard's expressions for them (B-5, B-8 and B-9), so that neither T nor its slope has a step; the decimals are its roundings.
+
+Each of N₂, O, O₂, Ar and He follows eq. 35 to 38, with g = 9.80665 (r₀/(r₀ + Z))² and R* = 8314.32 J/(kmol K):
+```
+n_i(Z) = n_i(86) × T(86)/T × exp(−∫ [f_i + v_i/(D_i + K)] dZ)
+f_i = g/(R* T) × D_i/(D_i + K) × [M_i + M K/D_i + α_i (R*/g) dT/dZ]
+v_i/(D_i + K) = Q_i (Z − U_i)² exp(−W_i (Z − U_i)³) + q_i (u_i − Z)² exp(−w_i (u_i − Z)³)      the second for O, up to 97 km
+D_i = a_i/n × (T/273.15)^b_i     K = 120 m²/s up to 95 km, 120 exp(1 − 400/(400 − (Z − 95)²)) up to 115, 0 above
+```
+For N₂, K = 0 and its mass is the mean M₀ = 28.9644 up to 100 km. The gas that O and O₂ diffuse through, whose number and mass are n and M, is N₂; for Ar and
+He it is N₂, O and O₂ together; and M is M₀ up to 100 km.
+
+| | M | n (86 km, 1/m³) | α | a (1/(m s)) | b | Q (km⁻³) | U (km) | W (km⁻³) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| N₂ | 28.0134 | 1.129794e20 | 0 | | | | | |
+| O | 15.9994 | 8.6e16 | 0 | 6.986e20 | 0.750 | −5.809644e−4 | 56.90311 | 2.706240e−5 |
+| O₂ | 31.9988 | 3.030898e19 | 0 | 4.863e20 | 0.750 | 1.366212e−4 | 86 | 8.333333e−5 |
+| Ar | 39.948 | 1.351400e18 | 0 | 4.487e20 | 0.870 | 9.434079e−5 | 86 | 8.333333e−5 |
+| He | 4.0026 | 7.5817e14 | −0.40 | 1.700e21 | 0.691 | −2.457369e−4 | 86 | 6.666667e−4 |
+| H | 1.00797 | 8.0e10 at 500 km | −0.25 | 3.305e21 | 0.500 | | | |
+
+For O up to 97 km also q = −3.416248e−3 km⁻³, u = 97 km and w = 5.008765e−4 km⁻³. Hydrogen is there from 150 km on (eq. 39 and 40), with the flux φ = 7.2e11 1/(m² s):
+```
+n(H) = [8.0e10 + ∫_Z^500 φ/D(H) (T/T₁₁)^(3/4) e^τ dZ] (T₁₁/T)^(3/4) e^(−τ),   τ = ∫_500^Z g M(H)/(R* T) dZ,   T₁₁ = T(500 km)
+```
+Then P = Σn R* T/N_A and ρ = Σ n_i M_i/N_A, with N_A = 6.022169e26 1/kmol (eq. 33c, 42). Below 86 km the composition is the sea level's: n_i = F_i N_A P/(R* T), F = 0.78084 N₂,
+0.209476 O₂, 0.00934 Ar and 0.00000524 He, with no O and no H.
+
+**Where the standard's text needs reading.** Its tables settle each of these:
+
+- Eq. 7 has K fall from 95 km on, the text about its constants from 91 km on. With 95 km table VIII comes out to its last digit; with 91 helium would be 0.1 % more.
+- Over 500 km hydrogen's integral "can be neglected". Table VIII neglects it: with it n(H) at 1000 km would be 4.951e10 and not 4.966e10, and the table has 4.967e10.
+- Misprints: table 9 has helium as 7.5817 × 10¹⁰, and table 26 and table VIII the 7.5817 × 10¹⁴ that is meant; table 2 has r₀ and R* off by powers of ten, and the text beside it right.
+- Hydrogen's mass is not listed. It is taken as half of H₂'s, as the standard takes O's as half of O₂'s.
+
+**How good.** 54 values of table I and 66 of table VIII, from 86 to 1000 km, are in `tests/upper.tcyr`: each within half of its last printed digit and 1 part in 10,000, which the sums of a program of 1976 may have
+lost. 200 km: 854.56 K, 8.4735e−5 Pa (the table: 8.4736), 2.541e−10 kg/m³. 400 km: 2.803e−12 kg/m³.
+
+**The step at 86 km.** Up to there the standard tabulates T_M, the temperature that air of the sea level's mass would have, and above it T. So T falls by 0.079 K there; P and ρ rise by 2 parts in
+100,000, half of it from ICAO's R, which this library has for the lower part, and half from the standard's 84.852 km, which is 86 km to 5 cm. Between 80 and 86 km the standard has a small correction to T (its table 8) that is not applied here, as it is not in its own tables.
+
+**What it is.** In the standard's words "an idealized, steady-state representation of the earth's atmosphere", as it is "assumed to exist in a period of moderate solar activity". The real air up there
+changes with the sun's activity, and from day to night. The standard puts the uncertainty of its N₂, O₂ and Ar at 150 km below 25 %. An orbit's life by these numbers is one under a middling sun.
+
+How it is worked out: `scripts/oracle/constants.py` solves the equations once, to some 60 digits, by their Taylor series from height to height (K's share at 114.875 km is below 1e−35, and from there on
+the integrals have a closed form but for hydrogen's). The library has the solution as Chebyshev polynomials of degree 35 over 10 stretches, and hydrogen's integral over 4, each good to 2⁻⁸⁶.
+The oracle solves the same equations on its own, by Gragg's extrapolated midpoint rule from 86 to 1000 km.
+
+Source: *U.S. Standard Atmosphere, 1976*, NOAA-S/T 76-1562, NOAA, NASA and USAF, parts 1 and 4 and appendices A and B, read in
+[NOAA's scan](https://www.ngdc.noaa.gov/stp/space-weather/online-publications/miscellaneous/us-standard-atmosphere-1976/us-standard-atmosphere_st76-1562_noaa.pdf).
+
 ### Pressure Altitude
 Exact inverse of P(h) in the layer whose base pressure brackets P:
 ```
@@ -463,6 +527,76 @@ Source: Romps, D.M. (2017). "Exact Expression for the Lifting Condensation Level
 z_base ≈ (T - T_d) / 8 × 1000   [m]
 ```
 ≈ 125m per °C of temperature-dew point spread.
+
+### Clouds as Bodies: Density and Shadow
+
+One formula for the picture and for the game: a renderer that draws badal's clouds uses this one, so that the shadow on the ground is the cloud's in
+the sky. It is a model of badal's own. The numbers of its table are from the sources below; the shapes are drawn after the words of the
+International Cloud Atlas and are measured nowhere.
+
+**The extinction at a point**, how much of the light is lost on a metre of its way (1/m):
+```
+σ = σ_type × m(C, n)        C = c × p(h)
+m(C, n) = clamp(1/2 + (n − (1 − C)) / w, 0, 1),     w = min(1/8, 2C, 2(1 − C));     0 for C ≤ 0, 1 for C ≥ 1
+```
+- c is the cover over that place, 0 to 1, from the map. h is the share of the height, (altitude − base)/(top − base); outside 0 to 1 there is no cloud.
+- p(h) is how much of its greatest width the type fills at h, below. 1 is reached at some height, so that the cover seen from the ground is c.
+- n is a small-scale noise from 0 to 1 that the caller hands in. There is cloud where n is above 1 − C, with an edge of the width w.
+
+**Left out, the noise gives its mean.** For an n that is spread evenly over 0 to 1 the mean of m is exactly C, for every C. So a game without a noise
+takes the mean, σ_type × c × p(h), `badal_cloud_mean_extinction`, and a picture with one has the same amount of cloud. A noise whose values crowd in the middle, as
+Perlin's do, gives less cloud than c for a c under 1/2 and more for one above; spread its values evenly first (by their rank) where the amount matters.
+
+| Type | Usual thickness (m) | σ_type (1/km) | p(h) | P, its mean |
+|---|---:|---:|---|---:|
+| Cumulus | 100–2000 | 127.79 | dome | 2/3 |
+| Stratus | 50–500 | 58.83 | sheet | 1 |
+| Cirrus | 700–2900 | 0.130 | wisp | 2/3 |
+| Cumulonimbus | 3000–15 000 | 121.12 | anvil | 13/20 |
+| Stratocumulus | 500–1000 | 39.37 | rolls | 4/5 |
+| Altostratus | 1000–5000 | 72.40 | sheet | 1 |
+| Altocumulus | 100–500 | 39.37 | rolls | 4/5 |
+| Nimbostratus | 2000–8000 | 83.46 | sheet | 1 |
+| Cirrostratus | 700–2900 | 0.662 | sheet | 1 |
+| Cirrocumulus | 100–500 | 0.662 | rolls | 4/5 |
+
+```
+sheet  p = 1
+dome   p = 1 − h²            half an ellipsoid on a flat base
+rolls  p = 1 − h⁴            flat below, rounded at the top
+wisp   p = 4 h (1 − h)       thins out above and below
+anvil  p = 1/2               for h ≤ 3/5: the tower
+       p = 1/2 + s²(3 − 2s)/2,   s = 5h − 3,   for 3/5 < h < 4/5
+       p = 1                 for h ≥ 4/5: the anvil
+```
+
+**The way of the sunlight.** A cloud of the thickness Δ takes from a sun at the zenith angle z the optical depth τ₀ = σ_type P Δ / cos z. Of the
+ground under a cover c the share c lies under cloud, so the share of the direct light that arrives, and the depth that stands for it, are
+```
+e^(−τ) = 1 − c + c e^(−τ₀)        τ = −ln(1 − c (1 − e^(−τ₀)))
+```
+and the direct light is I₀ e^(−τ), by Beer and Lambert. For c = 1, τ is τ₀. For less it is not c τ₀, the mean of the depths: under a tenth of cover
+of cumulus 1 km thick c τ₀ is 8.5, which leaves 0.02 % of the light, and nine tenths of that ground lie in the sun. τ is 0.105. From a place
+inside the cloud only what is above it counts, Δ ∫ₕ¹ p. What c is, is read where the ray passes the middle of the cloud above the place, at most 1,000 km
+to the side along x and along z: the ray of a sun lower than that would meet the Earth's curve first, and the ground here is flat.
+
+**The cover at a place**, and the wind. A map's cell (i, j) is at origin + (i, j) × spacing, and between cells the cover goes linearly in x and in z. The
+clouds have moved by D metres, which the caller adds up from the wind, so the place x sees the map at x − D. Past its edges the map
+goes on as its mirror image, so there is no seam and no end: with f = (x − D − origin)/spacing and i = ⌊f⌋, the cell i is that of r = i mod 2n, or 2n − 1 − r where r ≥ n.
+For a graphics card that is a texture with linear filtering and mirrored repeat, at u = (f + 1/2)/n. D may be taken mod 2n × spacing, which keeps an f32 exact.
+Hand in the noise at the moved place too, or the clouds boil as they drift.
+
+Sources. The thicknesses: WMO, *International Cloud Atlas* (2017), "Descriptions of clouds as observed from aircraft", for cumulus (up to mediocris; congestus
+"sometimes exceeds 5 km"), stratus ("tens and several hundreds of metres"), cumulonimbus, stratocumulus, altostratus and nimbostratus, and WMO-No. 407 (1975),
+II.5.2.4, for altocumulus ("generally less than 500 metres"). The Atlas has none for the others: cirrus and cirrostratus are the mean and one standard deviation of
+203 clouds seen by lidar, 1.8 ± 1.1 km (Gil-Díaz et al., 2024, *Atmos. Meas. Tech.* 17, 1197–1216), and cirrocumulus has altocumulus's. The extinctions, at 0.55 µm: Stephens, G.L.
+(1979), *Optical Properties of Eight Water Cloud Types*, CSIRO Division of Atmospheric Physics Technical Paper 36, tables 2 to 9 (St I, Sc I, Cb, Cu, Ns, As), and for the clouds of ice Hess, Koepke &
+Schult (1998), *Bull. Amer. Meteor. Soc.* 79, 831–844, table 2: cirrus at −50 °C with small particles, and cirrus at −25 °C for cirrostratus and cirrocumulus. Altocumulus
+has stratocumulus's: no source here has one of its own, and the Atlas finds the two alike from close by.
+
+What it does not say. The extinction of a type is that of a typical cloud, the same from base to top; in real ones the water grows upward. Stephens's altostratus is
+all water, which makes it the kind that hides the sun; the kind that the sun shows through is mostly ice and thinner. Both σ and τ₀ are in
+proportion to σ_type, so a caller with a thicker or a thinner cloud in mind scales them.
 
 ## Precipitation
 

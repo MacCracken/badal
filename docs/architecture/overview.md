@@ -20,9 +20,11 @@ src
 ├── moisture.cyr       — saturation VP (Bolton; over water and ice by Murphy & Koop), dew point, frost point, mixing ratio, humidity, moist air's density, heat index (NWS), wet bulb (Stull; ASHRAE)
 ├── wind.cyr           — Coriolis (IERS Ω), wind chill, Beaufort (WMO), thermal wind, wind vector, direction, log profile
 ├── precipitation.cyr  — rain rate, 7 precip types (warm-layer wet bulb), WMO intensity, snow SLR, freezing level
-├── cloud.cyr          — 10 cloud types, cloud base, LCL (Espy rule; exact; Romps's, with moist air's heat capacities)
+├── cloud.cyr          — 10 cloud types, cloud base, LCL (Espy rule; exact; Romps's, with moist air's heat capacities),
+│                        clouds as bodies: usual thickness, profile, extinction at a point, the sunlight's optical depth
 ├── condition.cyr      — the weather in a word: thunder, what falls, fog, or the sky by eighths
 ├── adiabat.cyr        — the pseudo-adiabat as a Taylor series
+├── upper.cyr          — US76 by geometric height, from the ground to 1000 km: temperature, pressure, density, composition
 ├── stability.cyr      — lapse rates, symmetric neutral band, parcel ascent, sounding CAPE/CIN, LI, K-index, TT, N²
 ├── radiation.cyr      — solar geometry, irradiance, Kasten-Czeplak clouds, longwave, net radiation, DTR, day length,
 │                        FAO-56 R_a, daily clear-sky insolation, air mass, the sky's emissivity
@@ -31,7 +33,7 @@ src
 ├── mesoscale.cyr      — sea/land breeze, katabatic/anabatic, valley wind, UHI heuristic, canyon SVF
 ├── severe.cyr         — SCP, STP, DCP (SPC; the DCP single-CAPE and full), BRN, EHI, threat level
 ├── bridge.cyr         — primitive-value bridges for pavan, goonj (ISO 9613-1 absorption, the speed of sound), prakash, vanaspati, bhava
-├── soorat.cyr         — render grids, seeded cloud-cover and turbulence fields
+├── soorat.cyr         — render grids, seeded cloud-cover and turbulence fields, the cover over a place in the wind, a layer's shadow on it
 ├── thermal.cyr        — the weather on ushma's grid of the ground, heat into ushma's materials, radiative cooling (dist/badal-thermo.cyr)
 └── coupling.cyr       — pravash vertical-slice convection and horizontal-plane forcing, floods and their ground (dist/badal-fluids.cyr)
 ```
@@ -47,6 +49,8 @@ irradiance, sky emissivity, wind, state ──> thermal ──> ushma UsGrid1D
 CAPE, shear, SRH, LCL ──> severe ──> SCP, STP, DCP ──> threat level
 badal state ──> bridge ──> pavan / goonj / prakash / vanaspati / bhava primitives
 clouds, rain, visibility, thunder ──> condition ──> BADAL_WEATHER_*
+height ──> upper ──> T, P, ρ, N₂ O O₂ Ar He H ──> falak's drag, pavan's flight
+type, cover, height, noise ──> cloud ──> extinction (1/m); cover map, wind, layer, sun ──> soorat ──> optical depth ──> the light on a place
 badal state ──> coupling ──> pravash PvFluidGrid / PvShallowWater ──> wind fields, flood depth
 badal fields ──> soorat ──> render-ready grids
 ```
@@ -59,6 +63,8 @@ past a triple-double again in wide.cyr, and the sun's direction is worked again 
 
 - **Atmosphere** — piecewise-linear temperature per layer; hydrostatic pressure from the layers' base pressures, kept as triple-doubles.
   Pressure and density altitude invert the layer formulas in closed form (density is monotone in altitude in every layer).
+- **Upper air** — the standard's equations are solved by the generator of the constants, once and to 60 digits. The library reads the solution as Chebyshev polynomials
+  from 86 to 114.875 km, and has closed forms above.
 - **Condensation level and wet bulb** — Newton's method in a bracket, to the last bits of a triple-double.
 - **Pseudo-adiabat** — a Taylor series of degree 40 in ln P, its step set by its last two terms and held to the equation. A sounding's CAPE and CIN are the integrals of
   those series between their crossings with the environment.

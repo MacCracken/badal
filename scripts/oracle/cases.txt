@@ -341,3 +341,25 @@ badal_moist_condensation_level 56.85 100 17500 # - | the last temperature, satur
 badal_moist_condensation_level -43.15 1e-6 100 # - | the first
 badal_moist_condensation_level 20 99.999999999999986 90000 # - | 1 ulp from saturation
 badal_moist_condensation_level 50 100 5000 # - | air that boils
+badal_cloud_extinction 0 0.3 0 0.7 # - | the middle of an edge
+badal_cloud_extinction 0 1 1e-9 1e-20 # - | a gap of 1e-18 in a full cover, and a noise below it
+badal_cloud_extinction 0 1e-12 0.5 0.9999999999999999 # - | the last of a cover that is hardly there
+badal_cloud_extinction 3 0.9 0.6 0.5 # - | where the anvil grows out of the tower
+badal_cloud_optical_depth 0 1000 0.1 0 # - | nine tenths of the ground in the sun
+badal_cloud_optical_depth 1 300 0.9999999999999999 1.5 # - | a gap of 1 ulp in the cover
+badal_cloud_optical_depth 2 1800 0.5 1.5707963267948966 # - | a sun 6e-17 above the horizon
+badal_cloud_coverage_map_at 0 1 0.5 0.25 0.75 1 1000 -500 100 1000.0000000000001 -500 0 0 # - | 1 ulp from a cell without cover
+badal_cloud_coverage_map_at 0 1 0.5 0.25 0.75 1 1000 -500 100 1e15 -3e15 12.5 0.1 # - | far from the map
+badal_cloud_layer_optical_depth -2.427370314084744e-253 0.86231485007497466 0.70104759026483587 0.14220551411491117 0.15082628386635072 -0.10774159295466436 -500.00000000000023 5460.3849915994833 39.896252328527069 100 7173.2482189330694 11515.107803062725 78581.787454995501 273 10865.284982573648 0 8310.4065674502654 -0.87535792074880303 2.3011493985179624e-55 0.14388609484168158 0 # - | a ray that would meet the clouds 1e58 m away
+badal_cloud_layer_optical_depth 0 1 0.5 0.25 0.75 1 1000 -500 100 1000 -500 0 0 1000 2000 2 0 1 15 0 0 # - | a ray to the next cell
+badal_us76_density 0 # - | the ground
+badal_us76_density 85999.999999999985 # - | the last of the lower air
+badal_us76_density 86000 # - | the first of the upper
+badal_us76_density 114875 # - | the last of the polynomials
+badal_us76_density 114875.00000000001 # - | the first of the closed forms
+badal_us76_density 400000 # - | a low orbit
+badal_us76_density 1000000 # - | the end
+badal_us76_density 1000000.0000000001 # - | past it
+badal_us76_composition_hydrogen 149999.99999999997 # - | no hydrogen yet
+badal_us76_composition_hydrogen 150000 # - | the first
+badal_us76_composition_hydrogen 500000 # - | 8e10, as the standard sets it

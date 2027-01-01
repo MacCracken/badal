@@ -8,6 +8,8 @@ What each AGNOS library takes from the weather, how to hand it over, and what is
 | ushma | the weather on a surface | `badal_ground_weather`, `badal_ground_heat_flux`, `badal_radiative_cooling` | `dist/badal-thermo.cyr` |
 | pravash | rain, ground, the Earth's turning | `badal_flood_from_rainfall`, `badal_flood_ground`, `badal_apply_coriolis` … | `dist/badal-fluids.cyr` |
 | pavan | the air's density, the wind | `badal_atmospheric_state_moist_density`, `badal_wind_at_height` | the core |
+| falak | the air of a low orbit | `badal_us76_density` | the core |
+| kiran, soorat | clouds to see, and their shadows | `badal_cloud_extinction`, `badal_cloud_layer_optical_depth` | the core |
 | bhava | nine numbers of the surroundings | `badal_weather_condition`, `badal_irradiance_to_illuminance` … | the core |
 | garjan, goonj | rain, what falls, a threat, the air | `badal_classify_intensity`, `badal_classify_threat`, the state | the core |
 | prakash | density, the air above, cloud cover | the state, `badal_altitude_to_rayleigh_scale`, `badal_cloud_cover_to_radiation_split` | the core |
@@ -156,8 +158,51 @@ pavan takes plain numbers, and where it takes an altitude it has the standard at
 `badal_atmospheric_state_moist_density(&air)`. `badal_atmospheric_state_density` is dry air's, 2 % more at 35 °C in saturated air. The wind at another height is
 `badal_wind_at_height`'s. [pavan's own guide](https://github.com/MacCracken/pavan/blob/main/docs/guides/bridges.md) has the rest.
 
-- badal's altitudes are geopotential. `badal_geopotential_altitude` turns a surveyed height above sea level into one: 10,000 m is 9,984.3.
-- The standard atmosphere ends at 84,852 m. Above it badal goes on with that height's temperature.
+- The altitudes of `badal_standard_*` are geopotential. `badal_geopotential_altitude` turns a surveyed height above sea level into one: 10,000 m is 9,984.3.
+- `badal_standard_*` go on above 84,852 m with that height's temperature, which is far too little air for a flight up there. `badal_us76_*` are the same
+  atmosphere by plain geometric height, and have the upper air up to 1000 km: [below](#the-air-for-a-low-orbit-falak).
+
+## The air for a low orbit (falak)
+
+```cyrius
+var rho: f64 = badal_us76_density(height_m);                                 # kg/m³, up to 1000 km; 2.541e-10 at 200 km, 2.803e-12 at 400
+var air: BadalUs76Composition;                                               # how many of each gas in a cubic metre
+if (badal_us76_composition(&air, height_m, 0) != BADAL_ERR_NONE) { return 1; }
+```
+
+- **The height is the geometric one** over the standard's sea level, in metres: the distance from the Earth's centre less a radius, not a geopotential altitude. It may be
+  any height from the ground up: below 86 km the answer is the standard atmosphere's.
+- **Above 1000 km it is a NaN.** The standard ends there. A program that follows an orbit past it asks first, and takes the drag for nothing.
+- It is the air of a moderate solar activity, in a steady state. Under an active sun a low orbit ends sooner, under a quiet one later.
+- A call took 32 to 39 µs on a busy machine, and the temperature alone 4.
+
+## Clouds in the sky and on the ground (kiran, soorat)
+
+A cloud is the same for the picture and for the game: [one formula](../architecture/math.md#clouds-as-bodies-density-and-shadow) says how dense it is at a point, and a shader that draws
+badal's clouds works it out the same way. [clouds.cyr](../examples/clouds.cyr) has an hour of cumulus over a solar panel:
+
+```cyrius
+var gone: f64 = 6.0 * seconds;                                               # how far the wind has taken the clouds along x (m)
+var depth: f64 = badal_cloud_layer_optical_depth(&layer, &map, x, altitude, z, gone, 0.0, sun_x, sun_up, sun_z);
+var direct: f64 = light * ganita_f64_exp_cr(-depth);                         # Beer-Lambert
+```
+
+| For | Ask |
+|---|---|
+| how high the top is over the base | `badal_cloud_type_typical_thickness_range` |
+| the cover over a place, with the wind | `badal_cloud_coverage_map_at` |
+| the density where a ray of the picture passes | `badal_cloud_extinction(type, cover, height_share, noise)`, or the same in the shader |
+| how thick the cloud is around a place, without a noise | `badal_cloud_mean_extinction` |
+| the sun that gets to a place | `badal_cloud_layer_optical_depth`, or `badal_cloud_optical_depth` without a map |
+
+- **The map is not built anew when the wind blows.** Add up the wind's way in metres and hand it in. A map has no edge: past it the sky is its mirror image, so the clouds come
+  back after twice the map's width. A new map that starts elsewhere with the same seed continues the same sky, for a program that wants no repetition.
+- **Without a noise the game has the mean of the picture**: under 60 % of cover 40 % of the sun arrives, all the time. In the picture the place is now in the shade and now not. A game that wants that,
+  too, adds up `badal_cloud_extinction` along the ray with the picture's own noise.
+- **The noise is from 0 to 1, and its values spread evenly**, or there is more or less cloud than the cover says. Most noises crowd in the middle.
+- **Only the direct light goes by e^−depth.** What the clouds scatter comes down as the diffuse part; `badal_cloud_cover_to_radiation_split` and `badal_cloud_attenuated_irradiance` know the cover
+  alone, not the kind of cloud. Take one way or the other for a place, not both.
+- The `optical_depth` in a layer of `badal_cloud_field_single_layer` is 5 times the cover, for every type. A program that hands the layer on may put `badal_cloud_optical_depth`'s there.
 
 ## The weather for a character (bhava 3.1.3)
 

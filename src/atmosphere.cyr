@@ -4,7 +4,8 @@
 # Altitudes are geopotential metres, as in the standard's tables; badal_geopotential_altitude and
 # badal_geometric_altitude convert. The seven layers reach from sea level to 84.852 km. Below sea level the
 # troposphere's gradient goes on (the tables start at -5 km), and above 84.852 km the air stays at 186.946 K. A boundary
-# belongs to the layer below it. A NaN altitude gives a NaN.
+# belongs to the layer below it. A NaN altitude gives a NaN. src/upper.cyr has the air up there, and the whole standard
+# by geometric height: badal_us76_temperature, _pressure and _density.
 
 # What each layer's row of _BADAL_TD_ISA holds, by place.
 enum _BadalIsaColumn {
@@ -77,7 +78,7 @@ fn _badal_isa_altitude_td(r: *BadalTd, x: *BadalTd, column, power): i64 {
 
 # The standard temperature (K) at a geopotential altitude: 288.15 K at sea level, falling 6.5 K/km to 216.65 K at 11 km,
 # constant to 20 km, rising 1 K/km to 32 km and 2.8 K/km to 270.65 K at 47 km, constant to 51 km, then falling 2.8 K/km
-# to 71 km and 2 K/km to 186.946 K at 84.852 km.
+# to 71 km and 2 K/km to 186.946 K at 84.852 km, where it stays above. badal_us76_temperature has the air up there.
 #must_use
 fn badal_standard_temperature(altitude_m: f64): f64 {
     var r: BadalTd;
@@ -87,7 +88,7 @@ fn badal_standard_temperature(altitude_m: f64): f64 {
 }
 
 # The standard pressure (Pa) at a geopotential altitude: P_b (T/T_b)^(-g/(L R)) in a layer with a gradient L, and P_b
-# e^(-g(h - h_b)/(R T_b)) in one without.
+# e^(-g(h - h_b)/(R T_b)) in one without. Above 84.852 km that is far too little: badal_us76_pressure has the air there.
 #must_use
 fn badal_standard_pressure(altitude_m: f64): f64 {
     var h: BadalTd;
@@ -97,7 +98,8 @@ fn badal_standard_pressure(altitude_m: f64): f64 {
     return _badal_td_round(&r);
 }
 
-# The standard density (kg/m³) at a geopotential altitude: P/(R T).
+# The standard density (kg/m³) at a geopotential altitude: P/(R T). Far too thin above 84.852 km, whose cold it keeps:
+# badal_us76_density has the air for a low orbit.
 #must_use
 fn badal_standard_density(altitude_m: f64): f64 {
     var h: BadalTd;

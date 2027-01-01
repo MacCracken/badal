@@ -1,0 +1,365 @@
+# upper.cyr — the air from 86 to 1000 km: U.S. Standard Atmosphere, 1976, equations 6 to 8 and 25 to 42.
+#
+# Up there the gases part. Each of N2, O, O2, Ar and He thins out at a rate of its own, by its mass, and from 86 to 115
+# km the eddies still stir them as well: how much of each there is is a differential equation, in which O and O2 need
+# N2, and Ar and He need all three. scripts/oracle/constants.py solves it to some 60 digits, once, and writes the
+# solution as Chebyshev polynomials, which are read here and are good to 2^-86 of the value. Above 114.875 km the eddies
+# are gone and the equations have a closed form, but for what the flow of hydrogen adds to it below 500 km, which is
+# such a polynomial again.
+#
+# In here heights are in km, masses in kg/kmol, and the amount of a gas is n T, its number in a cubic metre times the
+# temperature.
+
+# The places of _BADAL_TD_UPPER.
+enum _BadalUpper {
+    _BADAL_UPPER_RADIUS = 0;             # r0
+    _BADAL_UPPER_T7 = 1;                 # the temperature from 86 to 91 km
+    _BADAL_UPPER_TC = 2;                 # the ellipse from there to 110 km: T_c + A √(1 - (Z - 91)²/a²)
+    _BADAL_UPPER_AMPLITUDE = 3;
+    _BADAL_UPPER_BEND = 4;               # 1/a²
+    _BADAL_UPPER_LAMBDA = 5;             # above 120 km: 1000 - 640 e^(-λ ξ), ξ = (Z - 120)(r0 + 120)/(r0 + Z)
+    _BADAL_UPPER_R120 = 6;
+    _BADAL_UPPER_FALL_LN = 7;            # the integral of g/(R* T): this ln((Z - 90)/(r0 + Z)) + the next/(r0 + Z)
+    _BADAL_UPPER_FALL_INVERSE = 8;
+    _BADAL_UPPER_FALL_TOP = 9;           # and above 120 km this (λ ξ + ln T)
+    _BADAL_UPPER_MASS = 10;              # 1/N_A
+    _BADAL_UPPER_BOLTZMANN = 11;         # R*/N_A
+}
+
+# The places of a gas's row of _BADAL_TD_GASES.
+enum _BadalGas {
+    _BADAL_GAS_MASS = 0;
+    _BADAL_GAS_ALPHA = 1;                # thermal diffusion
+    _BADAL_GAS_U = 2;                    # the flow: its integral is -Q/(3 W) e^(-W (Z - U)³)
+    _BADAL_GAS_W = 3;
+    _BADAL_GAS_PART = 4;                 # Q/(3 W)
+    _BADAL_GAS_LOW = 5;                  # n T over the closed form, up to 120 km and above
+    _BADAL_GAS_HIGH = 6;
+    _BADAL_GAS_SHARE = 7;                # of the molecules of the mixed air below 86 km
+    _BADAL_GAS_ROW = 8;
+}
+
+# The gases in the standard's order, and how many there are: nitrogen, atomic oxygen, oxygen, argon, helium and atomic
+# hydrogen.
+const _BADAL_GASES = 6;
+const _BADAL_GAS_HYDROGEN = 5;
+
+# Heights (m) at which the formulas change.
+const _BADAL_UPPER_BOTTOM = 86000.0;
+const _BADAL_UPPER_ISOTHERMAL = 91000.0;
+const _BADAL_UPPER_ELLIPSE = 110000.0;
+const _BADAL_UPPER_STILL = 114875.0;     # the closed forms begin
+const _BADAL_UPPER_LINE = 120000.0;
+const _BADAL_UPPER_HYDROGEN = 150000.0;
+const _BADAL_UPPER_FLOWING = 500000.0;   # the flow of hydrogen adds to it below
+const _BADAL_UPPER_TOP = 1000000.0;
+
+# Constant k, and number k of gas i.
+#must_use
+fn _badal_upper(k): *BadalTd { return &_BADAL_TD_UPPER + 24 * k; }
+#must_use
+fn _badal_gas(i, k): *BadalTd { return &_BADAL_TD_GASES + 24 * (_BADAL_GAS_ROW * i + k); }
+
+# r = how far the height is over `base`, both in m (km).
+fn _badal_upper_over(r: *BadalTd, geometric_m: f64, base: f64): i64 {
+    _badal_td_sum_dd(r, geometric_m, -base);
+    return _badal_td_div_d(r, r, 1000.0);
+}
+
+# r = λ ξ at a height (m) over 120 km.
+fn _badal_upper_xi(r: *BadalTd, geometric_m: f64): i64 {
+    var u: BadalTd;
+    _badal_upper_over(r, geometric_m, _BADAL_UPPER_LINE);
+    _badal_td_add(&u, r, _badal_upper(_BADAL_UPPER_R120));
+    _badal_td_mul(r, r, _badal_upper(_BADAL_UPPER_R120));
+    _badal_td_mul(r, r, _badal_upper(_BADAL_UPPER_LAMBDA));
+    return _badal_td_div(r, r, &u);
+}
+
+# r = the kinetic temperature (K) at a geometric height (m) from 86 to 1000 km: eq. 25, 27, 29 and 31.
+fn _badal_upper_temperature_td(r: *BadalTd, geometric_m: f64): i64 {
+    if (geometric_m <= _BADAL_UPPER_ISOTHERMAL) { return _badal_td_copy(r, _badal_upper(_BADAL_UPPER_T7)); }
+    if (geometric_m <= _BADAL_UPPER_ELLIPSE) {
+        _badal_upper_over(r, geometric_m, _BADAL_UPPER_ISOTHERMAL);
+        _badal_td_mul(r, r, r);
+        _badal_td_mul(r, r, _badal_upper(_BADAL_UPPER_BEND));
+        _badal_td_rsub_d(r, 1.0, r);
+        _badal_td_sqrt(r, r);
+        _badal_td_mul(r, r, _badal_upper(_BADAL_UPPER_AMPLITUDE));
+        return _badal_td_add(r, r, _badal_upper(_BADAL_UPPER_TC));
+    }
+    if (geometric_m <= _BADAL_UPPER_LINE) {
+        _badal_upper_over(r, geometric_m, _BADAL_UPPER_ELLIPSE);
+        _badal_td_mul_d(r, r, 12.0);
+        return _badal_td_add_d(r, r, 240.0);
+    }
+    _badal_upper_xi(r, geometric_m);
+    _badal_td_neg(r, r);
+    _badal_td_exp(r, r);
+    _badal_td_mul_d(r, r, -640.0);
+    return _badal_td_add_d(r, r, 1000.0);
+}
+
+# ── the polynomials ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The stretch of `edges`, of which there are `count`, that holds a height (m). An edge belongs to the one below it.
+#must_use
+fn _badal_fit_stretch(edges, count, geometric_m: f64): i64 {
+    var i = 0;
+    while (i + 1 < count) {
+        var end: f64 = load64(edges + 8 * (i + 1));
+        if (geometric_m <= end) { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+# r = where a height (m) is in stretch i of `edges`, from -1 at its base to 1 at its end.
+fn _badal_fit_place(r: *BadalTd, edges, i, geometric_m: f64): i64 {
+    var low: f64 = load64(edges + 8 * i);
+    var high: f64 = load64(edges + 8 * (i + 1));
+    _badal_td_sum_dd(r, geometric_m, -0.5 * (low + high));                   # the edges are whole metres or eighths
+    return _badal_td_div_d(r, r, 0.5 * (high - low));
+}
+
+# r = the polynomial whose coefficients are at c, at the place x of its stretch: Σ c_k T_k(x), by Clenshaw's rule. The
+# last of them are below 2^-33 of the value, and an f64 is enough for their sum.
+fn _badal_fit(r: *BadalTd, c, x: *BadalTd): i64 {
+    var twice: f64 = 2.0 * x.h;
+    var one: f64 = 0.0;
+    var two: f64 = 0.0;
+    var k = _BADAL_FIT_TERMS - 1;
+    while (k >= _BADAL_FIT_LONG) {
+        var a: f64 = load64(c + 8 * (k + _BADAL_FIT_LONG));
+        var next: f64 = (twice * one - two) + a;
+        two = one;
+        one = next;
+        k = k - 1;
+    }
+    var first: BadalTd;
+    var second: BadalTd;
+    var w: BadalTd;
+    var double: BadalTd;
+    _badal_td_set(&first, one);
+    _badal_td_set(&second, two);
+    _badal_td_mul_d(&double, x, 2.0);
+    while (k >= 0) {
+        if (k == 0) { _badal_td_copy(&double, x); }
+        _badal_td_mul(&w, &double, &first);
+        _badal_td_sub(&w, &w, &second);
+        _badal_td_put(&second, load64(c + 16 * k), load64(c + 16 * k + 8), 0.0);
+        _badal_td_add(&w, &w, &second);
+        _badal_td_copy(&second, &first);
+        _badal_td_copy(&first, &w);
+        k = k - 1;
+    }
+    return _badal_td_copy(r, &first);
+}
+
+# ── the closed forms, from 114.875 km ───────────────────────────────────────────────────────────────────────────────
+
+# Puts n T (K/m³) of the six gases at `p`, six triple-doubles, for a height (m) at which the temperature is t.
+fn _badal_upper_still(p, geometric_m: f64, t: *BadalTd): i64 {
+    var z: BadalTd;
+    var fall: BadalTd;                                   # the integral of g/(R* T)
+    var hot: BadalTd;                                    # ln T
+    var x: BadalTd;
+    var y: BadalTd;
+    var scale = _BADAL_GAS_HIGH;
+    _badal_upper_over(&z, geometric_m, 0.0);
+    _badal_td_ln(&hot, t);
+    if (geometric_m <= _BADAL_UPPER_LINE) {
+        scale = _BADAL_GAS_LOW;
+        _badal_td_add(&y, &z, _badal_upper(_BADAL_UPPER_RADIUS));
+        _badal_td_add_d(&x, &z, -90.0);
+        _badal_td_div(&x, &x, &y);
+        _badal_td_ln(&x, &x);
+        _badal_td_mul(&fall, &x, _badal_upper(_BADAL_UPPER_FALL_LN));
+        _badal_td_div(&x, _badal_upper(_BADAL_UPPER_FALL_INVERSE), &y);
+        _badal_td_add(&fall, &fall, &x);
+    } else {
+        _badal_upper_xi(&fall, geometric_m);
+        _badal_td_add(&fall, &fall, &hot);
+        _badal_td_mul(&fall, &fall, _badal_upper(_BADAL_UPPER_FALL_TOP));
+    }
+    _badal_td_set(_badal_td_at(p, 24 * _BADAL_GAS_HYDROGEN), 0.0);
+    var i = 0;
+    while (i < _BADAL_GASES) {
+        if (i == _BADAL_GAS_HYDROGEN && geometric_m < _BADAL_UPPER_HYDROGEN) { return 0; }
+        _badal_td_mul(&x, _badal_gas(i, _BADAL_GAS_MASS), &fall);
+        if (i > 3) {
+            _badal_td_mul(&y, _badal_gas(i, _BADAL_GAS_ALPHA), &hot);
+            _badal_td_add(&x, &x, &y);
+        }
+        _badal_td_neg(&x, &x);
+        if (i > 0 && i < _BADAL_GAS_HYDROGEN) {
+            var far: BadalTd;
+            _badal_td_sub(&far, &z, _badal_gas(i, _BADAL_GAS_U));
+            _badal_td_mul(&y, &far, &far);
+            _badal_td_mul(&y, &y, &far);
+            _badal_td_mul(&y, &y, _badal_gas(i, _BADAL_GAS_W));
+            if (y.h < 120.0) {                           # past that it is below 2^-170
+                _badal_td_neg(&y, &y);
+                _badal_td_exp(&y, &y);
+                _badal_td_mul(&y, &y, _badal_gas(i, _BADAL_GAS_PART));
+                _badal_td_add(&x, &x, &y);
+            }
+        }
+        _badal_td_exp(&x, &x);
+        _badal_td_mul(_badal_td_at(p, 24 * i), &x, _badal_gas(i, scale));
+        i = i + 1;
+    }
+    if (geometric_m < _BADAL_UPPER_FLOWING) {
+        i = _badal_fit_stretch(&_BADAL_FLOW_EDGES, _BADAL_FLOW_STRETCHES, geometric_m);
+        _badal_fit_place(&y, &_BADAL_FLOW_EDGES, i, geometric_m);
+        _badal_fit(&x, &_BADAL_FLOWS + 8 * _BADAL_FIT_SIZE * i, &y);
+        _badal_td_mul(_badal_td_at(p, 24 * _BADAL_GAS_HYDROGEN), _badal_td_at(p, 24 * _BADAL_GAS_HYDROGEN), &x);
+    }
+    return 0;
+}
+
+# Puts n T (K/m³) of N2, O, O2, Ar, He and H at `p`, six triple-doubles, and the temperature (K) at t, for a geometric
+# height (m) from 86 to 1000 km. Below 150 km the standard has no H.
+fn _badal_upper_gases(p, t: *BadalTd, geometric_m: f64): i64 {
+    _badal_upper_temperature_td(t, geometric_m);
+    if (geometric_m > _BADAL_UPPER_STILL) { return _badal_upper_still(p, geometric_m, t); }
+    var x: BadalTd;
+    var i = _badal_fit_stretch(&_BADAL_FIT_EDGES, _BADAL_FIT_STRETCHES, geometric_m);
+    _badal_fit_place(&x, &_BADAL_FIT_EDGES, i, geometric_m);
+    var k = 0;
+    while (k < _BADAL_GAS_HYDROGEN) {
+        _badal_fit(_badal_td_at(p, 24 * k), &_BADAL_FITS + 8 * _BADAL_FIT_SIZE * (5 * i + k), &x);
+        k = k + 1;
+    }
+    return _badal_td_set(_badal_td_at(p, 24 * _BADAL_GAS_HYDROGEN), 0.0);
+}
+
+# ── the whole standard, by geometric height ─────────────────────────────────────────────────────────────────────────
+
+# 1 when the standard has air at a geometric height (m): over the Earth's centre and up to 1000 km.
+#must_use
+fn _badal_us76_has(geometric_m: f64): i64 {
+    return geometric_m > -BADAL_EARTH_RADIUS && geometric_m <= _BADAL_UPPER_TOP;
+}
+
+# p = the pressure (Pa) and t = the temperature (K) at a geometric height (m) below 86 km: the standard atmosphere's at
+# its geopotential altitude, which is not rounded on the way.
+fn _badal_us76_low(p: *BadalTd, t: *BadalTd, geometric_m: f64): i64 {
+    var h: BadalTd;
+    var d: BadalTd;
+    _badal_td_prod_dd(&h, BADAL_EARTH_RADIUS, geometric_m);
+    _badal_td_sum_dd(&d, BADAL_EARTH_RADIUS, geometric_m);
+    _badal_td_div(&h, &h, &d);
+    _badal_isa_pressure_td(p, &h);
+    return _badal_isa_temperature_td(t, &h);
+}
+
+# The temperature (K) of the U.S. Standard Atmosphere, 1976, at a geometric height (m), up to 1000 km. From 86 km on it
+# is the standard's upper air: 186.8673 K to 91 km, 240 K at 110 and 360 K at 120, and then ever closer to 1000 K. Below
+# that it is badal_standard_temperature at the geopotential altitude, which ends 0.08 K higher: up to there the standard
+# has the temperature of air of the sea level's mass. A NaN above 1000 km, where it ends.
+#must_use
+fn badal_us76_temperature(geometric_m: f64): f64 {
+    var p: BadalTd;
+    var t: BadalTd;
+    if (_badal_us76_has(geometric_m) == 0) { return F64_NAN; }
+    if (geometric_m < _BADAL_UPPER_BOTTOM) {
+        _badal_us76_low(&p, &t, geometric_m);
+    } else {
+        _badal_upper_temperature_td(&t, geometric_m);
+    }
+    return _badal_td_round(&t);
+}
+
+# The pressure (Pa) of the U.S. Standard Atmosphere, 1976, at a geometric height (m), up to 1000 km: from 86 km on the
+# sum of its gases' pressures, and below that badal_standard_pressure at the geopotential altitude. A NaN above 1000 km.
+#must_use
+fn badal_us76_pressure(geometric_m: f64): f64 {
+    var p: BadalTd;
+    var t: BadalTd;
+    if (_badal_us76_has(geometric_m) == 0) { return F64_NAN; }
+    if (geometric_m < _BADAL_UPPER_BOTTOM) {
+        _badal_us76_low(&p, &t, geometric_m);
+        return _badal_td_round(&p);
+    }
+    var gases: f64[18];
+    _badal_upper_gases(&gases, &t, geometric_m);
+    _badal_td_copy(&p, &gases);
+    var i = 1;
+    while (i < _BADAL_GASES) {
+        _badal_td_add(&p, &p, _badal_td_at(&gases, 24 * i));
+        i = i + 1;
+    }
+    _badal_td_mul(&p, &p, _badal_upper(_BADAL_UPPER_BOLTZMANN));
+    return _badal_td_round(&p);
+}
+
+# The density (kg/m³) of the U.S. Standard Atmosphere, 1976, at a geometric height (m), up to 1000 km: 2.5e-10 at 200 km
+# and 2.8e-12 at 400. That is the air of a moderate solar activity, in a steady state; the real one up there changes
+# with the sun, and from day to night. From 86 km on it is the sum of the gases' masses, and below that
+# badal_standard_density at the geopotential altitude. A NaN above 1000 km.
+#must_use
+fn badal_us76_density(geometric_m: f64): f64 {
+    var p: BadalTd;
+    var t: BadalTd;
+    if (_badal_us76_has(geometric_m) == 0) { return F64_NAN; }
+    if (geometric_m < _BADAL_UPPER_BOTTOM) {
+        _badal_us76_low(&p, &t, geometric_m);
+        _badal_td_mul(&t, &t, &_BADAL_TD_R_AIR);
+        _badal_td_div(&p, &p, &t);
+        return _badal_td_round(&p);
+    }
+    var gases: f64[18];
+    var x: BadalTd;
+    _badal_upper_gases(&gases, &t, geometric_m);
+    _badal_td_set(&p, 0.0);
+    var i = 0;
+    while (i < _BADAL_GASES) {
+        _badal_td_mul(&x, _badal_td_at(&gases, 24 * i), _badal_gas(i, _BADAL_GAS_MASS));
+        _badal_td_add(&p, &p, &x);
+        i = i + 1;
+    }
+    _badal_td_mul(&p, &p, _badal_upper(_BADAL_UPPER_MASS));
+    _badal_td_div(&p, &p, &t);
+    return _badal_td_round(&p);
+}
+
+# What a cubic metre of air is made of: how many molecules or atoms it has of nitrogen N2, atomic oxygen O, oxygen O2,
+# argon Ar, helium He and atomic hydrogen H (1/m³).
+struct BadalUs76Composition { n2: f64; o: f64; o2: f64; ar: f64; he: f64; h: f64; }
+
+# Puts at `out` what the air of the U.S. Standard Atmosphere, 1976, is made of at a geometric height (m), up to 1000 km.
+# Below 86 km the air is mixed, with the shares of the sea level, and has neither O nor H; below 150 km the standard has
+# no H. Returns BADAL_ERR_NONE, or BADAL_ERR_INVALID_ALTITUDE above 1000 km, where the standard ends, and for a number
+# that is none, with `out` as it was and the reason in `err`, which may be 0.
+fn badal_us76_composition(out: *BadalUs76Composition, geometric_m: f64, err: *BadalError): i64 {
+    var t: BadalTd;
+    var gases: f64[18];
+    if (_badal_us76_has(geometric_m) == 0) {
+        return _badal_fail(err, BADAL_ERR_INVALID_ALTITUDE,
+          "{} m is not a height of the standard, which ends at 1000 km",
+          load64(&geometric_m), 0);
+    }
+    var at = out;
+    var i = 0;
+    if (geometric_m < _BADAL_UPPER_BOTTOM) {
+        var p: BadalTd;
+        _badal_us76_low(&p, &t, geometric_m);
+        _badal_td_div(&p, &p, _badal_upper(_BADAL_UPPER_BOLTZMANN));
+        while (i < _BADAL_GASES) {
+            _badal_td_mul(_badal_td_at(&gases, 24 * i), &p, _badal_gas(i, _BADAL_GAS_SHARE));
+            i = i + 1;
+        }
+    } else {
+        _badal_upper_gases(&gases, &t, geometric_m);
+    }
+    i = 0;
+    while (i < _BADAL_GASES) {
+        var x: BadalTd;
+        _badal_td_div(&x, _badal_td_at(&gases, 24 * i), &t);
+        var n: f64 = _badal_td_round(&x);
+        store64(at + 8 * i, load64(&n));
+        i = i + 1;
+    }
+    return BADAL_ERR_NONE;
+}

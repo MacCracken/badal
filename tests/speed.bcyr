@@ -172,6 +172,17 @@ fn sky() {
     one("sun/at", "badal_sun_at", 2460482.375);
     one("sun/position", "badal_sun_position", 2460482.375, 0.7, 0.1);
     one("sun/irradiance", "badal_sun_irradiance", 2460482.375, 0.7, 0.1, 0.75);
+    one("upper/temperature_200km", "badal_us76_temperature", 200000.0);
+    one("upper/density_100km", "badal_us76_density", 100000.0);
+    one("upper/density_200km", "badal_us76_density", 200000.0);
+    one("upper/density_400km", "badal_us76_density", 400000.0);
+    one("upper/density_600km", "badal_us76_density", 600000.0);
+    one("upper/pressure_400km", "badal_us76_pressure", 400000.0);
+    one("upper/composition_400km", "badal_us76_composition", 400000.0);
+    one("cloud/profile", "badal_cloud_type_profile", 0.0, 0.4);
+    one("cloud/extinction", "badal_cloud_extinction", 0.0, 0.4, 0.3, 0.65);
+    one("cloud/mean_extinction", "badal_cloud_mean_extinction", 0.0, 0.4, 0.3);
+    one("cloud/optical_depth", "badal_cloud_optical_depth", 0.0, 1000.0, 0.4, 0.7);
     return 0;
 }
 
@@ -187,6 +198,15 @@ fn cover(a, to) {
     badal_cloud_coverage_map_drop(&m);
     return e;
 }
+
+var sky_room: BadalCloudCoverageMap[1];
+var sky_map: *BadalCloudCoverageMap = 0;
+var heap_room: BadalCloudLayer[1];
+var heap: *BadalCloudLayer = 0;
+
+fn cover_over(a, to) { return badal_cloud_coverage_map_at(sky_map, 1234.5, 678.9, 55.5, -7.25) > 2.0; }
+fn shadow_on(a, to) { return badal_cloud_layer_optical_depth(heap, sky_map, 1234.5, 12.0, 678.9, 55.5, -7.25, 0.5, 0.8,
+      0.1) < 0.0; }
 
 var calm_room: BadalWindVectorField[1];
 var calm: *BadalWindVectorField = 0;
@@ -232,6 +252,16 @@ fn fields() {
     measure("coupling/flood_ground_64x64", -1, &bed);
     PvShallowWater_drop(water);
     measure("soorat/cloud_coverage_noise_64x64", -1, &cover);
+    sky_map = &sky_room;
+    heap = &heap_room;
+    badal_cloud_coverage_map_init(sky_map, 0);
+    badal_cloud_coverage_map_from_noise(sky_map, 64, 64, 0.0, 0.0, 500.0, 0.5, 4000.0, 7);
+    heap.base_altitude_m = 1000.0;
+    heap.top_altitude_m = 2000.0;
+    heap.cloud_type = BADAL_CLOUD_CUMULUS;
+    measure("soorat/cloud_cover_at", -1, &cover_over);
+    measure("soorat/cloud_shadow_at", -1, &shadow_on);
+    badal_cloud_coverage_map_drop(sky_map);
     calm = &calm_room;
     badal_wind_vector_field_init(calm, 0);
     badal_wind_vector_field_uniform_surface(calm, 64, 64, 0.0, 0.0, 0.0, 250.0, 10.0, 2.0);

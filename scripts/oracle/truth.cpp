@@ -18,6 +18,8 @@ void register_sky();
 void register_life();
 void register_sun_by_date();
 void register_moist();
+void register_clouds();
+void register_upper();
 
 // The truth that a function has already, for one that is documented as the same, or that puts the results of several in one record.
 static const Function &of(const std::string &name) {
@@ -136,6 +138,8 @@ static void register_ties() {
     tie("badal_sea_land_breeze", 0, 0, 0, 1);
     tie("badal_flood_ground", 0, 0, 0, 1);
     tie("badal_flood_ground", 0, 0, 2, 1);
+    tie("badal_cloud_extinction", 0, 0, 3, 1);                                                               // where a cloud ends, by the noise
+    tie("badal_cloud_extinction", 0, 0, 1, 3);                                                               // and by the cover
 }
 
 int main(int argc, char **argv) {
@@ -154,6 +158,8 @@ int main(int argc, char **argv) {
     register_life();
     register_sun_by_date();
     register_moist();
+    register_clouds();
+    register_upper();
     register_ties();
     return harness(argc, argv);
 }

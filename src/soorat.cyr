@@ -205,7 +205,8 @@ fn badal_cloud_field_layer(field: *BadalCloudField, k): *BadalCloudLayer {
 }
 
 # Makes `out` one layer: a base (m), a thickness (m), 0 for one below 0 or a NaN, a coverage, held to [0, 1], and a
-# type, 0 to 255. Its optical depth is 5 times the coverage. BADAL_ERR_INVALID_PARAMETER for a type outside that, or
+# type, 0 to 255. Its optical depth is 5 times the coverage, whatever the type; badal_cloud_optical_depth has the one of
+# a type and a thickness, and a program may put it there. BADAL_ERR_INVALID_PARAMETER for a type outside that, or
 # BADAL_ERR_OUT_OF_MEMORY.
 fn badal_cloud_field_single_layer(out: *BadalCloudField, base_m: f32, thickness_m: f32, coverage: f32,
   cloud_type): i64 {
@@ -296,6 +297,198 @@ fn badal_cloud_coverage_map_from_noise(out: *BadalCloudCoverageMap, nx, ny, orig
     }
     cells.len = i;
     return BADAL_ERR_NONE;
+}
+
+# How near to a cell a place has to be, as a part of how far the sun's ray goes aside, to be taken for the cell's own:
+# 2^-130. What the arithmetic loses is far below that, and what two f64s can differ by far above.
+const _BADAL_COVER_NEAR = 0.00000000000000000000000000000000000000073468396926392969;
+
+# The two cells of a row of n that a place is between, and how far it is from each, as shares of their distance.
+struct _BadalCoverSpan { first; second; near_h: f64; near_m: f64; near_l: f64; far_h: f64; far_m: f64; far_l: f64; }
+
+# Puts at `s` where the place + aside - drift (m) is in a row of n cells, the first of them at `origin`, `spacing`
+# apart, that goes on past its ends as its mirror image, the last cell twice. The remainders are exact, so it is as
+# good far from the map as on it.
+fn _badal_cover_span(s: *_BadalCoverSpan, place: f64, aside: *BadalTd, drift: f64, origin: f64, spacing: f64, n): i64 {
+    var period: f64 = 2.0 * f64_from(n) * spacing;
+    var at: BadalTd;
+    var w: BadalTd;
+    var here: f64 = f64_fmod(place, period);
+    var moved: f64 = f64_fmod(drift, period);
+    var start: f64 = f64_fmod(origin, period);
+    _badal_td_sum_dd(&at, here, -moved);
+    _badal_td_add_d(&at, &at, -start);
+    _badal_td_add_d(&at, &at, f64_fmod(aside.h, period));
+    _badal_td_add_d(&at, &at, f64_fmod(aside.m, period));
+    _badal_td_add_d(&at, &at, f64_fmod(aside.l, period));
+    var cell: f64 = f64_floor(at.h / spacing);
+    _badal_td_add_d(&at, &at, -(cell * spacing));        # exact: an f32 times a whole number
+    while (at.h < 0.0) {
+        cell = cell - 1.0;
+        _badal_td_add_d(&at, &at, spacing);
+    }
+    while (_badal_td_lt_d(&at, spacing) == 0) {
+        cell = cell + 1.0;
+        _badal_td_add_d(&at, &at, -spacing);
+    }
+    _badal_td_rsub_d(&w, spacing, &at);
+    var stray: f64 = f64_abs(aside.h) * _BADAL_COVER_NEAR;
+    if (at.h < stray) {
+        _badal_td_set(&at, 0.0);
+        _badal_td_set(&w, spacing);
+    } elif (w.h < stray) {
+        cell = cell + 1.0;
+        _badal_td_set(&at, 0.0);
+        _badal_td_set(&w, spacing);
+    }
+    _badal_td_div_d(_badal_td_at(s, offsetof(_BadalCoverSpan, near_h)), &w, spacing);
+    _badal_td_div_d(_badal_td_at(s, offsetof(_BadalCoverSpan, far_h)), &at, spacing);
+    var i = f64_to(cell);
+    s.first = _badal_cover_mirror(i, n);
+    s.second = _badal_cover_mirror(i + 1, n);
+    return 0;
+}
+
+# The cell of a row of n that stands at place i of the row and its mirror images.
+#must_use
+fn _badal_cover_mirror(i, n): i64 {
+    var r = i % (2 * n);
+    if (r < 0) { r = r + 2 * n; }
+    if (r >= n) { return 2 * n - 1 - r; }
+    return r;
+}
+
+# c = the cover of a map at (x, z), each with what its triple-double adds, when the clouds have moved by a drift (m),
+# and clear = 1 - c, each as good as the other. Returns 1, or 0 where the map has none: it has no cells, or not as many
+# as its dimensions say, or no spacing, or something is not a finite number.
+fn _badal_cover_td(c: *BadalTd, clear: *BadalTd, map: *BadalCloudCoverageMap, x: f64, aside_x: *BadalTd, z: f64,
+  aside_z: *BadalTd, drift_x: f64, drift_z: f64): i64 {
+    var cells: *BadalBuf = _badal_view_list(map, 0);
+    var spacing: f64 = map.spacing;
+    var origin_x: f64 = map.origin_x;
+    var origin_z: f64 = map.origin_z;
+    if (map.nx <= 0 || map.ny <= 0 || _badal_cells(map.nx, map.ny, 1) != cells.len) { return 0; }
+    if ((spacing > 0.0) == 0 || f64_is_finite(spacing) == 0 || f64_is_finite(origin_x) == 0
+      || f64_is_finite(origin_z) == 0) { return 0; }
+    if (f64_is_finite(x) == 0 || f64_is_finite(z) == 0 || f64_is_finite(drift_x) == 0
+      || f64_is_finite(drift_z) == 0) { return 0; }
+    if (f64_is_finite(aside_x.h) == 0 || f64_is_finite(aside_z.h) == 0) { return 0; }
+    var column: _BadalCoverSpan;
+    var row: _BadalCoverSpan;
+    _badal_cover_span(&column, x, aside_x, drift_x, origin_x, spacing, map.nx);
+    _badal_cover_span(&row, z, aside_z, drift_z, origin_z, spacing, map.ny);
+    _badal_td_set(c, 0.0);
+    _badal_td_set(clear, 0.0);
+    var k = 0;
+    while (k < 4) {                                      # all of them are 0 or more, so nothing cancels
+        var i = column.first;
+        var j = row.first;
+        var across: *BadalTd = _badal_td_at(&column, offsetof(_BadalCoverSpan, near_h));
+        var along: *BadalTd = _badal_td_at(&row, offsetof(_BadalCoverSpan, near_h));
+        if ((k & 1) == 1) {
+            i = column.second;
+            across = _badal_td_at(&column, offsetof(_BadalCoverSpan, far_h));
+        }
+        if (k >= 2) {
+            j = row.second;
+            along = _badal_td_at(&row, offsetof(_BadalCoverSpan, far_h));
+        }
+        var cell: f32 = load32(cells.ptr + 4 * (j * map.nx + i));
+        if (cell != cell) { return 0; }
+        var held: f64 = _badal_f32_unit(cell);
+        var share: BadalTd;
+        var part: BadalTd;
+        _badal_td_mul(&share, across, along);
+        _badal_td_mul_d(&part, &share, held);
+        _badal_td_add(c, c, &part);
+        _badal_td_sum_dd(&part, 1.0, -held);
+        _badal_td_mul(&part, &part, &share);
+        _badal_td_add(clear, clear, &part);
+        k = k + 1;
+    }
+    return 1;
+}
+
+# How much of the sky a map's clouds cover over a place (m), 0 to 1, when the wind has moved them by drift_x and drift_z
+# metres, which the caller adds up. Between cells the cover goes evenly from one to the next, in x and in z. Past its
+# edges the map goes on as its mirror image, so the sky has no end and no seam. It is the cell's own value over a cell.
+# A NaN for a map without cells, or with more or fewer than its dimensions say, or without a spacing.
+#must_use
+fn badal_cloud_coverage_map_at(map: *BadalCloudCoverageMap, x: f64, z: f64, drift_x: f64, drift_z: f64): f64 {
+    var c: BadalTd;
+    var clear: BadalTd;
+    var none: BadalTd;
+    _badal_td_set(&none, 0.0);
+    if (_badal_cover_td(&c, &clear, map, x, &none, z, &none, drift_x, drift_z) == 0) { return F64_NAN; }
+    return _badal_td_round(&c);
+}
+
+# How far to the side, along x and along z, the cover is looked up at most (m): a ray that meets the clouds farther away
+# would meet the Earth's curve first. And the least distance of a map's cells (m) that it is looked up in.
+const _BADAL_COVER_FAR = 1000000.0;
+const _BADAL_COVER_FINE = 0.001;
+
+# The optical depth of a layer of cloud on the way of the sunlight to a place: what reaches it directly is e^-depth of
+# what comes (Beer-Lambert). The place is x and z (m) on the map and an altitude (m), and the sun lies in the direction
+# (sun_x, sun_up, sun_z), of any length. Only the cloud above the place counts, and its cover is the map's where the ray
+# passes the middle of that, at most 1,000 km to the side along x and along z, and moved by drift_x and drift_z (m) as
+# badal_cloud_coverage_map_at has it; for a map of 0 it is the layer's own. From there on it is
+# badal_cloud_optical_depth, with the layer's type and altitudes. 0 above the layer, +∞ for a sun on or under the
+# horizon, of which no light comes, and a NaN for a map that has no cover there or has cells less than 1 mm apart.
+#must_use
+fn badal_cloud_layer_optical_depth(layer: *BadalCloudLayer, map: *BadalCloudCoverageMap, x: f64, altitude_m: f64,
+  z: f64, drift_x: f64, drift_z: f64, sun_x: f64, sun_up: f64, sun_z: f64): f64 {
+    var base: f64 = layer.base_altitude_m;
+    var top: f64 = layer.top_altitude_m;
+    var kind = layer.cloud_type;
+    var plain: f64 = base + top + altitude_m + sun_x + sun_up + sun_z;
+    if (plain != plain || f64_is_finite(plain) == 0) { return F64_NAN; }
+    if (sun_up <= 0.0) { return F64_INFINITY; }
+    if (top <= base || altitude_m >= top || kind < 0 || kind >= _BADAL_CLOUD_TYPES) { return 0.0; }
+    var from: f64 = base;
+    if (altitude_m > base) { from = altitude_m; }
+    var height: BadalTd;
+    var h: BadalTd;
+    var rest: BadalTd;
+    var t: BadalTd;
+    var w: BadalTd;
+    var c: BadalTd;
+    var clear: BadalTd;
+    _badal_td_sum_dd(&height, top, -base);
+    _badal_td_sum_dd(&h, from, -base);
+    _badal_td_div(&h, &h, &height);
+    _badal_td_sum_dd(&rest, top, -from);
+    _badal_td_div(&rest, &rest, &height);
+    if (map == 0) {
+        var cover: f32 = layer.coverage;
+        if (cover != cover) { return F64_NAN; }
+        var held: f64 = _badal_f32_unit(cover);
+        _badal_td_set(&c, held);
+        _badal_td_sum_dd(&clear, 1.0, -held);
+    } else {
+        var aside_x: BadalTd;
+        var aside_z: BadalTd;
+        _badal_td_sum_dd(&w, from, top);                 # twice the middle, and then how far that is over the place
+        _badal_td_mul_d(&w, &w, 0.5);
+        _badal_td_add_d(&w, &w, -altitude_m);
+        _badal_td_mul_d(&aside_x, &w, sun_x);
+        _badal_td_div_d(&aside_x, &aside_x, sun_up);
+        _badal_td_mul_d(&aside_z, &w, sun_z);
+        _badal_td_div_d(&aside_z, &aside_z, sun_up);
+        _badal_td_clamp(&aside_x, &aside_x, -_BADAL_COVER_FAR, _BADAL_COVER_FAR);
+        _badal_td_clamp(&aside_z, &aside_z, -_BADAL_COVER_FAR, _BADAL_COVER_FAR);
+        var spacing: f64 = map.spacing;
+        if ((spacing >= _BADAL_COVER_FINE) == 0) { return F64_NAN; }
+        if (_badal_cover_td(&c, &clear, map, x, &aside_x, z, &aside_z, drift_x, drift_z) == 0) { return F64_NAN; }
+    }
+    _badal_cloud_above_td(&t, _BADAL_CLOUD_SHAPES[kind], &h, &rest);
+    _badal_td_mul(&t, &t, _badal_cloud_extinction_td(kind));
+    _badal_td_mul(&t, &t, &height);
+    _badal_speed_td(&w, sun_x, sun_up, sun_z);           # the ray's length for each metre of height
+    _badal_td_div_d(&w, &w, sun_up);
+    _badal_td_mul(&t, &t, &w);
+    _badal_cloud_depth_td(&t, &t, &c, &clear);
+    return _badal_td_round(&t);
 }
 
 # ── the noise ───────────────────────────────────────────────────────────────────────────────────────────────────────

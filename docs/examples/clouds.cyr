@@ -1,0 +1,56 @@
+# clouds.cyr — a field of cumulus that drifts over a solar panel: the cover, the shadow and the light on it, by the
+# clock, and how dense the cloud is at a point for whoever draws it.
+#
+#   cyrius build docs/examples/clouds.cyr build/clouds && ./build/clouds
+#
+# A project of its own needs float_text and ganita in its stdlib list for it.
+# It prints clouds.expected.
+
+include "dist/badal.cyr"
+
+# Prints x with `places` decimals, and a word after it.
+fn say(x: f64, places, after: cstring): i64 {
+    var text[400];
+    print(&text, fmt_float_fixed_buf(x, &text, places));
+    return print(after, strlen(after));
+}
+
+# Prints an hour of light on the panel, and then the density of one cloud.
+fn main(): i64 {
+    alloc_init();
+    # The sky: patches of 3 km, half of it covered, one sky for each seed; and its clouds, from 1000 to 2000 m.
+    var map: BadalCloudCoverageMap;
+    badal_cloud_coverage_map_init(&map, 0);
+    if (badal_cloud_coverage_map_from_noise(&map, 64, 64, 0.0, 0.0, 250.0, 0.5, 3000.0, 42) != 0) { return 1; }
+    var thin, thick = badal_cloud_type_typical_thickness_range(BADAL_CLOUD_CUMULUS);
+    var layer: BadalCloudLayer;
+    layer.base_altitude_m = 1000.0;
+    layer.top_altitude_m = f32_from(1000.0 + 0.5 * thick);
+    layer.cloud_type = BADAL_CLOUD_CUMULUS;
+    # The panel, and the sun 50° high towards +x. The wind has carried the clouds 6 m/s along x and 2 along z.
+    var x: f64 = 8000.0;
+    var z: f64 = 5000.0;
+    println("min  cover  depth  direct W/m2");
+    var minute = 0;
+    while (minute <= 60) {
+        var gone: f64 = 60.0 * f64_from(minute);
+        var cover: f64 = badal_cloud_coverage_map_at(&map, x, z, 6.0 * gone, 2.0 * gone);
+        var depth: f64 = badal_cloud_layer_optical_depth(&layer, &map, x, 0.0, z, 6.0 * gone, 2.0 * gone, 0.6427876,
+          0.7660444, 0.0);
+        var left: f64 = ganita_f64_exp_cr(-depth);                           # Beer-Lambert
+        say(f64_from(minute), 0, "  ");
+        say(cover, 3, "  ");
+        say(depth, 3, "  ");
+        say(700.0 * left, 1, "\n");
+        minute = minute + 10;
+    }
+    # What a renderer marches through, a third of the way up: no cloud where the noise is low, and the mean without one.
+    say(1000.0 * badal_cloud_extinction(BADAL_CLOUD_CUMULUS, 0.6, 0.33, 0.25), 2, " /km at a noise of 0.25\n");
+    say(1000.0 * badal_cloud_extinction(BADAL_CLOUD_CUMULUS, 0.6, 0.33, 0.75), 2, " /km at 0.75\n");
+    say(1000.0 * badal_cloud_mean_extinction(BADAL_CLOUD_CUMULUS, 0.6, 0.33), 2, " /km without a noise\n");
+    badal_cloud_coverage_map_drop(&map);
+    return 0;
+}
+
+var status = main();
+sys_exit_group(status);
